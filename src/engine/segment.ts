@@ -350,36 +350,47 @@ function detectProtectedTextAndSharpRegions(
     }
   }
 
-  const maxTextArea = Math.max(900, Math.floor(width * height * 0.0045));
+  const maxTextArea = Math.max(700, Math.min(2600, Math.floor(width * height * 0.0024)));
+  const maxGlyphDim = Math.min(width, height) * 0.15;
 
   for (let r = 0; r < numRegions; r++) {
     const area = regionAreas[r];
-    if (area < 8) continue;
+    if (area < 3) continue;
     const bw = maxX[r] - minX[r] + 1;
     const bh = maxY[r] - minY[r] + 1;
     if (bw <= 0 || bh <= 0) continue;
 
     const p = perimeter[r];
     const avgContrast = contrastCount[r] > 0 ? contrastSum[r] / contrastCount[r] : 40;
-    const compactness = (p * p) / area; // Circle = 12.6, Square = 16, Thin text glyphs = 22..180
+    const compactness = (p * p) / area; // Circle = 12.6, Square = 16, Thin text glyphs = 25..180
     const rectFill = area / (bw * bh);
 
-    // 1. High-contrast thin text / fine logo strokes
-    const isTextLike =
-      area <= maxTextArea &&
-      avgContrast >= 26 &&
-      compactness >= 22 &&
-      Math.max(bw, bh) <= Math.min(width, height) * 0.22;
+    // 1a. Tiny high-contrast micro-typography glyphs (6px-18px body text like posters/captions)
+    const isMicroGlyph =
+      area >= 3 &&
+      area <= 75 &&
+      avgContrast >= 35 &&
+      bw <= 20 &&
+      bh <= 20;
 
-    // 2. Crisp rectilinear rectangles / bars / frames
+    // 1b. High-contrast compact text glyphs & fine small typography (excludes huge flowing curves & soft 3D shading!)
+    const isTextLike =
+      area >= 8 &&
+      area <= maxTextArea &&
+      avgContrast >= 32 &&
+      compactness >= 24 &&
+      bw <= maxGlyphDim &&
+      bh <= maxGlyphDim;
+
+    // 2. Crisp rectilinear rectangles / bars / rules / geometric frames
     const isRectilinear =
-      area >= 40 &&
-      avgContrast >= 22 &&
-      rectFill >= 0.87 &&
+      area >= 48 &&
+      avgContrast >= 26 &&
+      rectFill >= 0.90 &&
       bw >= 6 &&
       bh >= 6;
 
-    if (isTextLike || isRectilinear) {
+    if (isMicroGlyph || isTextLike || isRectilinear) {
       protectedFlags[r] = 1;
     }
   }
@@ -432,6 +443,7 @@ export function segmentImage(
     }
 
     if (opts.defringeStrength > 0) {
+      defringeAntiAliasedEdges(paletteAssign, lab, palLab, width, height, opts.defringeStrength);
       defringePaletteLabels(paletteAssign, width, height, opts.defringeStrength);
     }
 
@@ -780,6 +792,99 @@ function smoothRegionLabelsInt32(
         }
         if (bestLabel !== center && bestCount >= 5) {
           labels[idx] = bestLabel;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Perceptual Anti-Aliasing Defringe:
+ * Detects 1-2px JPEG/anti-aliasing halo pixels sitting between two DIFFERENT opposite-side colors A & B
+ * whose palette color C lies perceptually on the CIELAB line segment A--B (e.g. gray halo between black
+ * stroke and white background), and snaps them cleanly to whichever of A or B is closer to the pixel!
+ * Because A and B must differ (A !== B), genuine thin strokes on uniform backgrounds are NEVER erased.
+ */
+function defringeAntiAliasedEdges(
+  assign: Int16Array,
+  lab: Float32Array,
+  palLab: [number, number, number][],
+  width: number,
+  height: number,
+  strength: number
+): void {
+  const numColors = palLab.length;
+  if (numColors < 3) return;
+
+  // Precompute which palette index C lies perceptually between pair (A, B) for O(1) pixel lookup!
+  // Only practical when numColors <= 64 (max 64^3 = 262k tiny checks -> < 1ms!)
+  const isBetween = new Uint8Array(numColors * numColors * numColors);
+  for (let a = 0; a < numColors; a++) {
+    const [La, Aa, Ba] = palLab[a];
+    for (let b = a + 1; b < numColors; b++) {
+      const [Lb, Ab, Bb] = palLab[b];
+      const vL = Lb - La;
+      const vA = Ab - Aa;
+      const vB = Bb - Ba;
+      const lenSq = vL * vL + vA * vA + vB * vB;
+      if (lenSq < 225) continue; // DeltaE(A, B) must be >= 15 (a genuine color edge)
+      const maxPerpSq = Math.max(100, lenSq * 0.068); // perp <= max(10, 0.26 * distAB)
+
+      for (let c = 0; c < numColors; c++) {
+        if (c === a || c === b) continue;
+        const wL = palLab[c][0] - La;
+        const wA = palLab[c][1] - Aa;
+        const wB = palLab[c][2] - Ba;
+        const t = (wL * vL + wA * vA + wB * vB) / lenSq;
+        if (t <= 0.06 || t >= 0.94) continue;
+        const pL = wL - t * vL;
+        const pA = wA - t * vA;
+        const pB = wB - t * vB;
+        const perpSq = pL * pL + pA * pA + pB * pB;
+        if (perpSq <= maxPerpSq) {
+          isBetween[(a * numColors + b) * numColors + c] = 1;
+          isBetween[(b * numColors + a) * numColors + c] = 1;
+        }
+      }
+    }
+  }
+
+  const copy = new Int16Array(assign.length);
+  const passes = Math.min(3, Math.max(1, strength));
+  const pairs: [number, number, number, number][] = [
+    [-1, 0, 1, 0],
+    [0, -1, 0, 1],
+    [-1, -1, 1, 1],
+    [-1, 1, 1, -1],
+    [-2, 0, 2, 0],
+    [0, -2, 0, 2],
+  ];
+
+  for (let pass = 0; pass < passes; pass++) {
+    copy.set(assign);
+    for (let y = 2; y < height - 2; y++) {
+      const row = y * width;
+      for (let x = 2; x < width - 2; x++) {
+        const idx = row + x;
+        const c = copy[idx];
+        if (c < 0) continue;
+
+        let snapped = -1;
+        for (let k = 0; k < pairs.length; k++) {
+          const [dx1, dy1, dx2, dy2] = pairs[k];
+          const a = copy[(y + dy1) * width + (x + dx1)];
+          const b = copy[(y + dy2) * width + (x + dx2)];
+          if (a < 0 || b < 0 || a === b || a === c || b === c) continue;
+          if (isBetween[(a * numColors + b) * numColors + c] === 1) {
+            const lo = idx * 3;
+            const dA = deltaESq(lab[lo], lab[lo + 1], lab[lo + 2], palLab[a][0], palLab[a][1], palLab[a][2]);
+            const dB = deltaESq(lab[lo], lab[lo + 1], lab[lo + 2], palLab[b][0], palLab[b][1], palLab[b][2]);
+            snapped = dA <= dB ? a : b;
+            break;
+          }
+        }
+        if (snapped >= 0) {
+          assign[idx] = snapped;
         }
       }
     }

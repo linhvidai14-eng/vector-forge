@@ -70,7 +70,7 @@ export function runLocalEnhance(
   };
 }
 
-function bilateralFilter3x3(
+export function bilateralFilter3x3(
   src: Uint8ClampedArray,
   w: number,
   h: number,

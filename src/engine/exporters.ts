@@ -26,8 +26,14 @@ export function shapeToSvgD(shape: VectorShape, precision = 2): string {
 
 /**
  * Export clean, Illustrator-ready SVG grouped cleanly with fill-rule="evenodd".
+ * When antiSeam is true, adds a micro 0.28px matching stroke to prevent browser sub-pixel hairline gaps.
  */
-export function exportToSvg(result: VectorResult, precision = 2, groupByColor = true): string {
+export function exportToSvg(
+  result: VectorResult,
+  precision = 2,
+  groupByColor = true,
+  antiSeam = false
+): string {
   const { width, height, shapes } = result;
   const lines: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -48,10 +54,11 @@ export function exportToSvg(result: VectorResult, precision = 2, groupByColor = 
       list.push(d);
     }
     for (const [hex, ds] of byHex.entries()) {
+      const seamAttr = antiSeam ? ` stroke="${hex}" stroke-width="0.28" stroke-linejoin="round"` : '';
       if (ds.length === 1) {
-        lines.push(`  <path fill="${hex}" fill-rule="evenodd" d="${ds[0]}"/>`);
+        lines.push(`  <path fill="${hex}"${seamAttr} fill-rule="evenodd" d="${ds[0]}"/>`);
       } else {
-        lines.push(`  <g fill="${hex}" fill-rule="evenodd">`);
+        lines.push(`  <g fill="${hex}"${seamAttr} fill-rule="evenodd">`);
         for (const d of ds) {
           lines.push(`    <path d="${d}"/>`);
         }
@@ -62,7 +69,8 @@ export function exportToSvg(result: VectorResult, precision = 2, groupByColor = 
     for (const sh of shapes) {
       const d = shapeToSvgD(sh, precision);
       if (!d) continue;
-      lines.push(`  <path fill="${sh.hex}" fill-rule="evenodd" d="${d}"/>`);
+      const seamAttr = antiSeam ? ` stroke="${sh.hex}" stroke-width="0.28" stroke-linejoin="round"` : '';
+      lines.push(`  <path fill="${sh.hex}"${seamAttr} fill-rule="evenodd" d="${d}"/>`);
     }
   }
 

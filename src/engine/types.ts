@@ -81,6 +81,7 @@ export interface TraceOptions {
   cornerAngleDeg: number;
   curveError: number;
   defringeStrength: number;
+  preDenoise: number;
   precision: number;
 }
 
@@ -132,9 +133,10 @@ export const DEFAULT_TRACE_OPTIONS: TraceOptions = {
   regionDeltaE: 12,
   minRegionArea: 14,
   smoothIterations: 3,
-  cornerAngleDeg: 118,
+  cornerAngleDeg: 108,
   curveError: 1.25,
-  defringeStrength: 1,
+  defringeStrength: 2,
+  preDenoise: 24,
   precision: 2,
 };
 
@@ -189,7 +191,7 @@ export function resolveEffectiveOptions(opts: TraceOptions): TraceOptions {
     },
     high: {
       deltaE: isArtwork ? 9 : 6.5,
-      minArea: isArtwork ? 5 : 4,
+      minArea: isArtwork ? 3 : 4,
       baseErr: 0.72,
     },
   };
@@ -200,8 +202,18 @@ export function resolveEffectiveOptions(opts: TraceOptions): TraceOptions {
   const effectiveRoundness = Math.min(100, opts.roundness + Math.round(paletteScale * 18));
   const effectiveMinArea = Math.round(d.minArea * (1 + paletteScale * 1.15));
 
-  const simplifyFactor = 0.55 + (effectiveSimplify / 100) * 2.0;
-  const smoothIters = Math.round(1 + (effectiveRoundness / 100) * 5);
+  const simplifyFactor = 0.6 + (effectiveSimplify / 100) * 2.15;
+  const smoothIters = Math.round(2 + (effectiveRoundness / 100) * 5);
+  const autoPreDenoise =
+    opts.preDenoise >= 0
+      ? opts.preDenoise
+      : isArtwork
+        ? opts.detail === 'high'
+          ? 0
+          : 18
+        : opts.detail === 'high'
+          ? 24
+          : 38;
 
   return {
     ...opts,
@@ -211,7 +223,8 @@ export function resolveEffectiveOptions(opts: TraceOptions): TraceOptions {
     minRegionArea: effectiveMinArea,
     curveError: Number((d.baseErr * simplifyFactor).toFixed(2)),
     smoothIterations: smoothIters,
-    cornerAngleDeg: isArtwork ? 128 : 114,
+    cornerAngleDeg: isArtwork ? 114 : 102,
     defringeStrength: opts.colorMode === 'custom' ? 2 : 1,
+    preDenoise: autoPreDenoise,
   };
 }

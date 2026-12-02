@@ -379,16 +379,15 @@ export function autoDecomposePosterLayers(
     }
   }
 
-  // Morphological dilation (radius 2 on downsampled grid) groups letters of a word/title together
-  // without merging separated poster sections (like top logo vs title text vs bottom flowers!)
+  // Morphological dilation: gentle radius 1 first so separate large illustration subjects don't fuse prematurely!
   const dilated = new Uint8Array(dw * dh);
   for (let y = 0; y < dh; y++) {
     for (let x = 0; x < dw; x++) {
       if (!grid[y * dw + x]) continue;
-      for (let dy = -2; dy <= 2; dy++) {
+      for (let dy = -1; dy <= 1; dy++) {
         const ny = y + dy;
         if (ny < 0 || ny >= dh) continue;
-        for (let dx = -2; dx <= 2; dx++) {
+        for (let dx = -1; dx <= 1; dx++) {
           const nx = x + dx;
           if (nx < 0 || nx >= dw) continue;
           dilated[ny * dw + nx] = 1;
@@ -445,15 +444,84 @@ export function autoDecomposePosterLayers(
     comps.push({ id: cid, cells, minX, maxX, minY, maxY });
   }
 
-  // Keep top meaningful components (filter tiny specks, cap at 7 clean foreground layers)
-  const minCells = Math.max(12, Math.floor(dw * dh * 0.002));
-  const significant = comps
+  // Group nearby words/letters/lines into coherent typography/header blocks via union-find on bounding boxes
+  // (merges horizontally adjacent words on the same line, or tightly stacked thin text lines, while keeping big subjects separate!)
+  const parent = new Int32Array(comps.length);
+  for (let i = 0; i < comps.length; i++) parent[i] = i;
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const mergedStats = comps.map((c) => ({ ...c }));
+
+  const isSmallOrText = (c: CompStats) => {
+    const bw = c.maxX - c.minX + 1;
+    const bh = c.maxY - c.minY + 1;
+    const areaFrac = c.cells / (dw * dh);
+    const fill = c.cells / Math.max(1, bw * bh);
+    return areaFrac < 0.065 && (bh < dh * 0.22 || fill < 0.52);
+  };
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < comps.length; i++) {
+      const ri = find(i);
+      const a = mergedStats[ri];
+      if (!isSmallOrText(a)) continue;
+      const ah = a.maxY - a.minY + 1;
+      const aw = a.maxX - a.minX + 1;
+
+      for (let j = i + 1; j < comps.length; j++) {
+        const rj = find(j);
+        if (ri === rj) continue;
+        const b = mergedStats[rj];
+        if (!isSmallOrText(b)) continue;
+        const bh = b.maxY - b.minY + 1;
+        const bw = b.maxX - b.minX + 1;
+
+        const gapX = Math.max(0, Math.max(a.minX - b.maxX, b.minX - a.maxX));
+        const gapY = Math.max(0, Math.max(a.minY - b.maxY, b.minY - a.maxY));
+        const overlapX = Math.max(0, Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) + 1);
+        const overlapY = Math.max(0, Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY) + 1);
+
+        const sameLine =
+          gapX <= Math.max(6, Math.min(20, Math.max(ah, bh) * 1.15)) &&
+          overlapY >= Math.min(ah, bh) * 0.35;
+        const stackedParagraph =
+          gapY <= Math.max(4, Math.min(10, Math.max(ah, bh) * 0.65)) &&
+          overlapX >= Math.min(aw, bw) * 0.28 &&
+          Math.max(ah, bh) < dh * 0.16;
+
+        if (sameLine || stackedParagraph) {
+          parent[rj] = ri;
+          a.cells += b.cells;
+          if (b.minX < a.minX) a.minX = b.minX;
+          if (b.maxX > a.maxX) a.maxX = b.maxX;
+          if (b.minY < a.minY) a.minY = b.minY;
+          if (b.maxY > a.maxY) a.maxY = b.maxY;
+        }
+      }
+    }
+  }
+
+  const rootCompsMap = new Map<number, CompStats>();
+  for (let i = 0; i < comps.length; i++) {
+    const r = find(i);
+    if (!rootCompsMap.has(r)) rootCompsMap.set(r, mergedStats[r]);
+  }
+  const rootComps = Array.from(rootCompsMap.values());
+
+  // Keep meaningful clusters (skip tiny 0.1% isolated dot specks, cap at 7 clean foreground layers)
+  const minCells = Math.max(24, Math.floor(dw * dh * 0.0032));
+  const significant = rootComps
     .filter((c) => c.cells >= minCells)
     .sort((a, b) => b.cells - a.cells)
     .slice(0, 7);
 
   const keptMap = new Map<number, number>();
-  significant.forEach((c, idx) => keptMap.set(c.id, idx));
+  significant.forEach((c, idx) => keptMap.set(find(c.id), idx));
 
   const layerBuffers = significant.map(() => new Uint8ClampedArray(n * 4));
   const layerCounts = new Int32Array(significant.length);
@@ -472,8 +540,9 @@ export function autoDecomposePosterLayers(
       const idx = row + x;
       if (!fgMask[idx]) continue;
       const gx = Math.min(dw - 1, Math.floor(x / ds));
-      const cid = compIds[gy * dw + gx];
-      const slot = keptMap.get(cid);
+      const rawCid = compIds[gy * dw + gx];
+      if (rawCid < 0) continue;
+      const slot = keptMap.get(find(rawCid));
       if (slot === undefined) continue;
 
       const o = idx * 4;

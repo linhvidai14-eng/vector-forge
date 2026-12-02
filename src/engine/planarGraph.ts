@@ -194,11 +194,11 @@ export function buildPlanarVectorResult(
       chainErr = Math.max(chainErr * 1.65, 1.8 + boost * 2.2);
       chainSimplify = Math.min(100, Math.max(chainSimplify + 25, Math.round(55 + boost * 40)));
     } else if (isProtectedTextOrSharp) {
-      // Protected Text / Rectilinear shape: crisp corners, straight edges, minimal distortion!
-      chainSmooth = Math.min(1, chainSmooth);
-      chainCornerDeg = Math.max(chainCornerDeg, 138);
-      chainErr = Math.min(chainErr, 0.72);
-      chainSimplify = Math.min(chainSimplify, 22);
+      // Protected Text / Rectilinear shape: crisp 90-112 deg corners while curved letters (O, S, R) stay silky Cubic Beziers!
+      chainSmooth = Math.min(2, Math.max(1, chainSmooth));
+      chainCornerDeg = Math.max(chainCornerDeg, 112);
+      chainErr = Math.min(chainErr, 0.78);
+      chainSimplify = Math.min(chainSimplify, 28);
     }
 
     const fitted = fitPolylineToSegments(

@@ -440,7 +440,12 @@ export default function App() {
 
   const svgString = useMemo(() => {
     if (!vectorResult) return '';
-    return exportToSvg(vectorResult, options.precision, true);
+    return exportToSvg(vectorResult, options.precision, true, false);
+  }, [vectorResult, options.precision]);
+
+  const previewSvgString = useMemo(() => {
+    if (!vectorResult) return '';
+    return exportToSvg(vectorResult, options.precision, true, true);
   }, [vectorResult, options.precision]);
 
   const handleCloseImage = () => {
@@ -471,10 +476,11 @@ export default function App() {
         artworkType: 'illustration',
         detail: 'medium',
         colorMode: 'custom',
-        customPalette: pickPal(24),
+        customPalette: pickPal(32),
         protectTextAndSharp: true,
-        roundness: 65,
-        simplifyLevel: 50,
+        roundness: 68,
+        simplifyLevel: 54,
+        preDenoise: 42,
       }));
     } else if (preset === 'photo') {
       setOptions((prev) => ({
@@ -485,8 +491,9 @@ export default function App() {
         colorMode: 'custom',
         customPalette: pickPal(64),
         protectTextAndSharp: false,
-        roundness: 72,
-        simplifyLevel: 65,
+        roundness: 74,
+        simplifyLevel: 66,
+        preDenoise: 48,
       }));
     } else if (preset === 'text') {
       setOptions((prev) => ({
@@ -497,9 +504,10 @@ export default function App() {
         colorMode: 'custom',
         customPalette: pickPal(16),
         protectTextAndSharp: true,
-        roundness: 25,
-        simplifyLevel: 30,
+        roundness: 44,
+        simplifyLevel: 38,
         defringeStrength: 2,
+        preDenoise: 14,
       }));
     }
   };
@@ -1007,7 +1015,7 @@ export default function App() {
           imageWidth={activeRaster?.width ?? 0}
           imageHeight={activeRaster?.height ?? 0}
           vectorResult={vectorResult}
-          svgString={svgString}
+          svgString={previewSvgString}
           layers={layers}
           viewMode={viewMode}
           setViewMode={setViewMode}

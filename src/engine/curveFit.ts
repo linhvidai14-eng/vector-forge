@@ -85,58 +85,79 @@ export function smoothPolylineTaubin(
 }
 
 /**
- * Ramer-Douglas-Peucker simplification to drop redundant micro-ripples before Bezier fitting,
- * drastically reducing anchor points on smooth curves when simplifyTolerance > 0.
+ * Find genuine sharp geometric corners using an arc-length chord window + local-minimum suppression.
  */
-function rdpSimplify(pts: Point[], epsilon: number): Point[] {
-  if (pts.length <= 2 || epsilon <= 0.05) return pts;
-  const a = pts[0];
-  const b = pts[pts.length - 1];
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len = Math.hypot(dx, dy);
-
-  let maxD = -1;
-  let maxIdx = 0;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const p = pts[i];
-    const d =
-      len < 1e-6
-        ? dist(p, a)
-        : Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / len;
-    if (d > maxD) {
-      maxD = d;
-      maxIdx = i;
-    }
-  }
-
-  if (maxD > epsilon) {
-    const left = rdpSimplify(pts.slice(0, maxIdx + 1), epsilon);
-    const right = rdpSimplify(pts.slice(maxIdx), epsilon);
-    return [...left.slice(0, -1), ...right];
-  }
-  return [a, b];
-}
 
 function findCornerIndices(pts: Point[], closed: boolean, cornerAngleDeg: number): number[] {
   const n = pts.length;
-  if (n < 6) return [];
-  const corners: number[] = [];
-  // Only split on genuinely sharp geometric turns
-  const cosLimit = Math.cos(((180 - cornerAngleDeg) * Math.PI) / 180);
-  const win = Math.min(3, Math.floor((n - 1) / 2));
+  if (n < 7) return [];
+  // Clamp corner threshold <= 122 deg so 45-degree pixel staircases are NEVER treated as sharp corners!
+  const safeCornerDeg = Math.max(60, Math.min(122, cornerAngleDeg));
+  const cosLimit = Math.cos(((180 - safeCornerDeg) * Math.PI) / 180);
 
-  const start = closed ? 0 : win;
-  const end = closed ? n : n - win;
+  // Measure direction across an arc-length chord (>= 4.2 px away) to ignore 1px grid quantization ripples
+  const minChord = 4.2;
+  const maxWin = Math.min(8, Math.floor((n - 1) / 3));
+  const minWin = Math.min(3, maxWin);
+  if (minWin < 2) return [];
+
+  const getPrev = (i: number): Point => {
+    let acc = 0;
+    let steps = 0;
+    let cur = i;
+    while (steps < maxWin) {
+      const prev = closed ? (cur - 1 + n) % n : cur - 1;
+      if (!closed && prev < 0) break;
+      acc += dist(pts[cur], pts[prev]);
+      cur = prev;
+      steps++;
+      if (steps >= minWin && acc >= minChord) break;
+    }
+    return pts[cur];
+  };
+
+  const getNext = (i: number): Point => {
+    let acc = 0;
+    let steps = 0;
+    let cur = i;
+    while (steps < maxWin) {
+      const nxt = closed ? (cur + 1) % n : cur + 1;
+      if (!closed && nxt >= n) break;
+      acc += dist(pts[cur], pts[nxt]);
+      cur = nxt;
+      steps++;
+      if (steps >= minWin && acc >= minChord) break;
+    }
+    return pts[cur];
+  };
+
+  const start = closed ? 0 : minWin;
+  const end = closed ? n : n - minWin;
+  const dots = new Float64Array(n).fill(1);
 
   for (let i = start; i < end; i++) {
-    const pPrev = pts[(i - win + n) % n];
     const p = pts[i];
-    const pNext = pts[(i + win) % n];
-    const v1 = normalize(sub(p, pPrev));
-    const v2 = normalize(sub(pNext, p));
-    if (dot(v1, v2) < cosLimit) {
-      if (corners.length === 0 || i - corners[corners.length - 1] >= win) {
+    const v1 = normalize(sub(p, getPrev(i)));
+    const v2 = normalize(sub(getNext(i), p));
+    dots[i] = dot(v1, v2);
+  }
+
+  // Non-maximum suppression: pick ONLY the sharpest apex vertex in each local neighborhood
+  const corners: number[] = [];
+  for (let i = start; i < end; i++) {
+    if (dots[i] >= cosLimit) continue;
+    let isLocalSharpest = true;
+    for (let k = -2; k <= 2; k++) {
+      if (k === 0) continue;
+      const j = closed ? (i + k + n) % n : i + k;
+      if (j < start || j >= end) continue;
+      if (dots[j] < dots[i] - 1e-6 || (Math.abs(dots[j] - dots[i]) <= 1e-6 && j < i)) {
+        isLocalSharpest = false;
+        break;
+      }
+    }
+    if (isLocalSharpest) {
+      if (corners.length === 0 || i - corners[corners.length - 1] >= minWin + 1) {
         corners.push(i);
       }
     }
@@ -146,8 +167,8 @@ function findCornerIndices(pts: Point[], closed: boolean, cornerAngleDeg: number
 
 /**
  * Fit an open or closed polyline into smooth Cubic Bezier ('C') curves with minimal anchor points.
- * Always prefers smooth Cubic Beziers over jagged line segments (lines are only emitted for
- * genuinely flat segments within 0.35 px).
+ * Uses non-shrinking Taubin smoothing + Philip J. Schneider Cubic Bezier fitting with G1-continuous
+ * closed loops (no destructive RDP polygonization before curve fitting!).
  */
 export function fitPolylineToSegments(
   rawPts: Point[],
@@ -183,47 +204,41 @@ export function fitPolylineToSegments(
     };
   }
 
-  // 1. Taubin non-shrinking smoothing removes 1px staircase ripples cleanly
-  let pts = smoothPolylineTaubin(dedup, closed, Math.max(1, smoothIterations), cornerAngleDeg);
+  // 1. Taubin non-shrinking smoothing melts 1px staircase ripples cleanly while keeping radii & junctions exact
+  const pts = smoothPolylineTaubin(dedup, closed, Math.max(1, smoothIterations), cornerAngleDeg);
 
-  // 2. Mild RDP pre-simplification on long wavy segments to cut unnecessary anchor points
-  // Keep epsilon gentle (0.15 .. 1.05 px) so Schneider still sees curved arcs cleanly!
-  const rdpEps = (simplifyLevel / 100) * 0.95;
-  if (rdpEps > 0.12 && pts.length > 8) {
-    if (!closed) {
-      const simplified = rdpSimplify(pts, rdpEps);
-      if (simplified.length >= 3) pts = simplified;
-    } else {
-      const half = Math.floor(pts.length / 2);
-      const s1 = rdpSimplify(pts.slice(0, half + 1), rdpEps);
-      const s2 = rdpSimplify([...pts.slice(half), pts[0]], rdpEps);
-      const merged = [...s1.slice(0, -1), ...s2.slice(0, -1)];
-      if (merged.length >= 4) pts = merged;
-    }
-  }
-
-  // Scale fitting error smoothly with simplifyLevel
-  const effectiveErr = Math.max(0.35, maxError * (0.75 + (simplifyLevel / 100) * 0.9));
+  // Scale fitting error smoothly with simplifyLevel so Schneider directly outputs fewer, sweeping Beziers
+  const effectiveErr = Math.max(0.38, maxError * (0.72 + (simplifyLevel / 100) * 1.15));
   const errSq = effectiveErr * effectiveErr;
   const corners = findCornerIndices(pts, closed, cornerAngleDeg);
   const segments: PathSegment[] = [];
 
   if (!closed) {
-    const splitPoints = [0, ...corners.filter((c) => c > 0 && c < pts.length - 1), pts.length - 1];
+    const isSelfLoop = pts.length >= 4 && dist(pts[0], pts[pts.length - 1]) < 1e-4;
+    let splitPoints = [0, ...corners.filter((c) => c > 0 && c < pts.length - 1), pts.length - 1];
+    // If an open chain starts and ends at the SAME junction vertex and has no intermediate corners,
+    // split at midpoint so Schneider fits two smooth curved arcs instead of a degenerate 0-length chord!
+    if (isSelfLoop && splitPoints.length === 2) {
+      const mid = Math.floor((pts.length - 1) / 2);
+      splitPoints = [0, mid, pts.length - 1];
+    }
     for (let s = 0; s < splitPoints.length - 1; s++) {
       const slice = pts.slice(splitPoints[s], splitPoints[s + 1] + 1);
       fitOpenChain(slice, errSq, segments);
     }
-    return { start: pts[0], segments };
+    return { start: pts[0], segments: mergeCollinearLines(pts[0], segments) };
   } else {
     if (corners.length === 0) {
-      // Closed smooth loop: split into 2 halves so Schneider fits crisp closed oval/circle Beziers
-      const mid = Math.floor(pts.length / 2);
+      // Closed smooth loop: compute periodic G1 continuous tangents at split points so circles/ovals never pinch!
+      const n = pts.length;
+      const mid = Math.floor(n / 2);
+      const t0 = computePeriodicTangent(pts, 0);
+      const tMid = computePeriodicTangent(pts, mid);
       const h1 = pts.slice(0, mid + 1);
       const h2 = [...pts.slice(mid), pts[0]];
-      fitOpenChain(h1, errSq, segments);
-      fitOpenChain(h2, errSq, segments);
-      return { start: pts[0], segments };
+      fitOpenChainWithTangents(h1, t0, { x: -tMid.x, y: -tMid.y }, errSq, segments);
+      fitOpenChainWithTangents(h2, tMid, { x: -t0.x, y: -t0.y }, errSq, segments);
+      return { start: pts[0], segments: mergeCollinearLines(pts[0], segments) };
     } else {
       const startCorner = corners[0];
       const rotated = [...pts.slice(startCorner), ...pts.slice(0, startCorner)];
@@ -234,9 +249,50 @@ export function fitPolylineToSegments(
         const slice = closedLoop.slice(rotCorners[s], rotCorners[s + 1] + 1);
         fitOpenChain(slice, errSq, segments);
       }
-      return { start: rotated[0], segments };
+      return { start: rotated[0], segments: mergeCollinearLines(rotated[0], segments) };
     }
   }
+}
+
+function computePeriodicTangent(pts: Point[], idx: number): Point {
+  const n = pts.length;
+  const step = Math.min(3, Math.max(1, Math.floor(n / 8)));
+  const prev = pts[(idx - step + n) % n];
+  const nxt = pts[(idx + step) % n];
+  const t = normalize(sub(nxt, prev));
+  if (t.x === 0 && t.y === 0) {
+    return normalize(sub(pts[(idx + 1) % n], pts[(idx - 1 + n) % n]));
+  }
+  return t;
+}
+
+function mergeCollinearLines(start: Point, segs: PathSegment[]): PathSegment[] {
+  if (segs.length <= 1) return segs;
+  const out: PathSegment[] = [];
+  let curStart = start;
+
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s.type === 'L' && out.length > 0 && out[out.length - 1].type === 'L') {
+      const prevEnd = out[out.length - 1].p1;
+      const prevStart = out.length >= 2 ? out[out.length - 2].p1 : start;
+      const dx = s.p1.x - prevStart.x;
+      const dy = s.p1.y - prevStart.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-6) {
+        const perp = Math.abs(dy * prevEnd.x - dx * prevEnd.y + s.p1.x * prevStart.y - s.p1.y * prevStart.x) / len;
+        if (perp < 0.18) {
+          out[out.length - 1] = { type: 'L', p1: s.p1 };
+          curStart = s.p1;
+          continue;
+        }
+      }
+    }
+    out.push(s);
+    curStart = s.p1;
+  }
+  void curStart;
+  return out;
 }
 
 export function reverseFittedChain(
@@ -267,9 +323,9 @@ function fitOpenChain(pts: Point[], maxErrorSq: number, out: PathSegment[]): voi
     out.push({ type: 'L', p1: pts[1] });
     return;
   }
-  // Only collapse to a straight line if TRULY straight (< 0.35 px deviation)!
-  // Otherwise fit a genuine smooth Cubic Bezier curve!
-  if (isNearlyStraight(pts, 0.35)) {
+  // Only collapse to a straight line if genuinely flat within 0.20 px!
+  // Curving 3+ point arcs always get genuine smooth Cubic Beziers!
+  if (isNearlyStraight(pts, 0.20)) {
     out.push({ type: 'L', p1: pts[pts.length - 1] });
     return;
   }
@@ -279,13 +335,38 @@ function fitOpenChain(pts: Point[], maxErrorSq: number, out: PathSegment[]): voi
   fitCubic(pts, 0, pts.length - 1, tHat1, tHat2, maxErrorSq, out, 0);
 }
 
+function fitOpenChainWithTangents(
+  pts: Point[],
+  tHat1: Point,
+  tHat2: Point,
+  maxErrorSq: number,
+  out: PathSegment[]
+): void {
+  if (pts.length < 2) return;
+  if (pts.length === 2) {
+    out.push({ type: 'L', p1: pts[1] });
+    return;
+  }
+  if (isNearlyStraight(pts, 0.20)) {
+    out.push({ type: 'L', p1: pts[pts.length - 1] });
+    return;
+  }
+  fitCubic(pts, 0, pts.length - 1, tHat1, tHat2, maxErrorSq, out, 0);
+}
+
 function isNearlyStraight(pts: Point[], tol: number): boolean {
   const a = pts[0];
   const b = pts[pts.length - 1];
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
-  if (len < 1e-6) return true;
+  if (len < 1e-6) {
+    // Coincident endpoints (e.g. closed self-loop at a junction): ONLY degenerate if ALL points stay within tol!
+    for (let i = 1; i < pts.length - 1; i++) {
+      if (dist(pts[i], a) > tol) return false;
+    }
+    return true;
+  }
   for (let i = 1; i < pts.length - 1; i++) {
     const p = pts[i];
     const perp = Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / len;
@@ -295,13 +376,25 @@ function isNearlyStraight(pts: Point[], tol: number): boolean {
 }
 
 function computeLeftTangent(pts: Point[], idx: number): Point {
-  const look = Math.min(pts.length - 1, idx + 2);
+  let acc = 0;
+  let look = idx;
+  const maxLook = Math.min(pts.length - 1, idx + 4);
+  while (look < maxLook && acc < 3.0) {
+    acc += dist(pts[look], pts[look + 1]);
+    look++;
+  }
   const n = normalize(sub(pts[look], pts[idx]));
   return n.x === 0 && n.y === 0 ? normalize(sub(pts[Math.min(pts.length - 1, idx + 1)], pts[idx])) : n;
 }
 
 function computeRightTangent(pts: Point[], idx: number): Point {
-  const look = Math.max(0, idx - 2);
+  let acc = 0;
+  let look = idx;
+  const minLook = Math.max(0, idx - 4);
+  while (look > minLook && acc < 3.0) {
+    acc += dist(pts[look], pts[look - 1]);
+    look--;
+  }
   const n = normalize(sub(pts[look], pts[idx]));
   return n.x === 0 && n.y === 0 ? normalize(sub(pts[Math.max(0, idx - 1)], pts[idx])) : n;
 }

@@ -1,6 +1,6 @@
 import { autoDecomposePosterLayers, extractLayerFromBox, inpaintBackground } from './layerSplit';
 import { buildPlanarVectorResult } from './planarGraph';
-import { buildBackgroundMask, extractLab, runLocalEnhance } from './preprocess';
+import { bilateralFilter3x3, buildBackgroundMask, extractLab, runLocalEnhance } from './preprocess';
 import { computeSinglePalette, computeSuggestedPalettes, segmentImage } from './segment';
 import {
   resolveEffectiveOptions,
@@ -21,9 +21,21 @@ export function traceImageBuffer(
 ): VectorResult {
   const t0 = performance.now();
   const opts = resolveEffectiveOptions(rawOptions);
-  const lab = extractLab(rgba, width, height);
+
+  // Edge-preserving bilateral pre-denoise calms JPEG mosquito noise & fine surface micro-textures
+  // (like knitted fabric or photo grain) while keeping crisp letter & silhouette edges razor-sharp!
+  let traceRgba = rgba;
+  if (opts.preDenoise > 0) {
+    const sigmaColor = 12 + (opts.preDenoise / 100) * 32;
+    traceRgba = bilateralFilter3x3(rgba, width, height, sigmaColor);
+    if (opts.preDenoise >= 45) {
+      traceRgba = bilateralFilter3x3(traceRgba, width, height, sigmaColor * 0.9);
+    }
+  }
+
+  const lab = extractLab(traceRgba, width, height);
   const bgMask = buildBackgroundMask(
-    rgba,
+    traceRgba,
     lab,
     width,
     height,
@@ -31,7 +43,7 @@ export function traceImageBuffer(
     opts.bgTolerance,
     opts.bgSeeds
   );
-  const seg = segmentImage(rgba, lab, bgMask, width, height, opts);
+  const seg = segmentImage(traceRgba, lab, bgMask, width, height, opts);
   return buildPlanarVectorResult(seg, opts, t0);
 }
 
