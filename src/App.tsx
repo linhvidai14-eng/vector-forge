@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { AiEnhancePanel } from './components/AiEnhancePanel';
 import { CanvasStage, type CanvasPickTool, type ViewMode } from './components/CanvasStage';
-import { LayersPanel, type UiLayerItem } from './components/LayersPanel';
+import { LayersPanel, type BgRestoreProvider, type UiLayerItem } from './components/LayersPanel';
 import { PalettePanel } from './components/PalettePanel';
 import {
   exportMultiLayerSvg,
@@ -58,10 +58,14 @@ import {
   enhanceWithGemini,
   enhanceWithOpenAI,
   enhanceWithOpenRouter,
+  generateImageFromPrompt,
   loadSavedEnhanceConfig,
+  restoreBackgroundWithAi,
+  sampleBorderColorSummary,
   saveEnhanceConfig,
   type AiEnhanceConfig,
 } from './services/aiEnhance';
+import { runAiSubjectMatting, type MattingModelId } from './services/aiMatting';
 
 type SidebarTab = 'vectorize' | 'layers' | 'enhance' | 'batch' | 'export';
 type ExportFormat = 'svg' | 'ai' | 'eps' | 'pdf' | 'dxf';
@@ -197,6 +201,7 @@ export default function App() {
     enhanceLocal,
     decomposePosterLayers,
     extractBoxLayer,
+    inpaintMask,
   } = useVectorWorker();
 
   const [lang, setLang] = useState<Lang>('vi');
@@ -221,11 +226,20 @@ export default function App() {
   const [showBrushOverlay, setShowBrushOverlay] = useState(true);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
 
-  // Magic Layers state
+  // Magic Layers & Studio AI Matting state
   const [layers, setLayers] = useState<UiLayerItem[]>([]);
   const [isDecomposing, setIsDecomposing] = useState(false);
+  const [isRestoringBg, setIsRestoringBg] = useState(false);
   const [isExportingMultiSvg, setIsExportingMultiSvg] = useState(false);
   const [layerError, setLayerError] = useState<string | null>(null);
+  const [layerSuccess, setLayerSuccess] = useState<string | null>(null);
+  const [mattingModel, setMattingModel] = useState<MattingModelId>('rmbg-1.4');
+  const [shadowTrim, setShadowTrim] = useState(48);
+  const [decontaminateEdges, setDecontaminateEdges] = useState(true);
+  const [mattingProgress, setMattingProgress] = useState(0);
+  const [mattingStatus, setMattingStatus] = useState<string | null>(null);
+  const [lastMaskOverlayUrl, setLastMaskOverlayUrl] = useState<string | null>(null);
+  const [bgRestoreProvider, setBgRestoreProvider] = useState<BgRestoreProvider>('gemini');
   const [boxTolerance, setBoxTolerance] = useState(20);
   const [inpaintOnBox, setInpaintOnBox] = useState(true);
 
@@ -454,6 +468,10 @@ export default function App() {
     setVectorResult(null);
     setSuggestedPalettes([]);
     setLayers([]);
+    setLastMaskOverlayUrl(null);
+    setLayerSuccess(null);
+    setMattingStatus(null);
+    setMattingProgress(0);
     setIsEnhanced(false);
     setUpscaledPngUrl(null);
     setPickTool('none');
@@ -562,6 +580,179 @@ export default function App() {
         ...prev,
         bgSeeds: [...prev.bgSeeds, { x: ix, y: iy }],
       }));
+    }
+  };
+
+  // --- Studio AI Subject Matting (BRIA RMBG-1.4 / MODNet ONNX WebGPU) & AI Background Restoration ---
+  const handleRunAiSubjectMatting = async () => {
+    if (!activeRaster) return;
+    setIsDecomposing(true);
+    setLayerError(null);
+    setLayerSuccess(null);
+    setMattingProgress(5);
+    setMattingStatus('Đang khởi tạo AI tách chủ thể...');
+    try {
+      const matte = await runAiSubjectMatting(
+        activeRaster.dataUrl,
+        activeRaster.rgba,
+        activeRaster.width,
+        activeRaster.height,
+        {
+          model: mattingModel,
+          shadowTrim,
+          decontaminateEdges,
+          onProgress: (pct, msg) => {
+            setMattingProgress(pct);
+            setMattingStatus(msg);
+          },
+        }
+      );
+
+      setLastMaskOverlayUrl(matte.maskOverlayDataUrl);
+      setMattingStatus('Đang vá nền hậu kỳ mịn đa tầng (Multi-Scale Pyramid)...');
+      const cleanBgRgba = await inpaintMask(
+        activeRaster.rgba,
+        matte.inpaintMask,
+        activeRaster.width,
+        activeRaster.height
+      );
+
+      const subjectLayer: UiLayerItem = {
+        id: `layer-ai-subject-${Date.now()}`,
+        name: `Chủ thể AI (${mattingModel === 'rmbg-1.4' ? 'RMBG-1.4' : 'MODNet'})`,
+        kind: 'subject',
+        visible: true,
+        dataUrl: rgbaToDataUrl(matte.subjectRgba, matte.width, matte.height),
+        rgba: matte.subjectRgba,
+        width: matte.width,
+        height: matte.height,
+      };
+      const bgLayer: UiLayerItem = {
+        id: `layer-bg-${Date.now()}`,
+        name: 'Nền hậu kỳ (Đã vá mịn đa tầng)',
+        kind: 'background',
+        visible: true,
+        dataUrl: rgbaToDataUrl(cleanBgRgba, matte.width, matte.height),
+        rgba: cleanBgRgba,
+        width: matte.width,
+        height: matte.height,
+      };
+
+      setLayers([subjectLayer, bgLayer]);
+      setViewMode('layers');
+      setLayerSuccess(
+        `Đã tách chủ thể sạch bằng ${matte.modelName} (${matte.device.toUpperCase()}, ${(matte.durationMs / 1000).toFixed(1)}s)! Nếu nền phức tạp, bấm "Khôi phục nền bằng AI (Gemini)" bên dưới.`
+      );
+      setMattingStatus(null);
+    } catch (err) {
+      setLayerError(err instanceof Error ? err.message : String(err));
+      setMattingStatus(null);
+    } finally {
+      setIsDecomposing(false);
+    }
+  };
+
+  const handleRestoreBackgroundAi = async () => {
+    if (!activeRaster) return;
+    setIsRestoringBg(true);
+    setLayerError(null);
+    setLayerSuccess(null);
+    try {
+      let maskOverlay = lastMaskOverlayUrl;
+      let freshlyCreatedSubject: UiLayerItem | null = null;
+
+      // If user hasn't run AI subject masking yet, auto-run it first to get an exact subject+shadow mask!
+      if (!maskOverlay) {
+        setMattingStatus('Đang tự tạo mask chủ thể trước khi gửi AI khôi phục nền...');
+        const matte = await runAiSubjectMatting(
+          activeRaster.dataUrl,
+          activeRaster.rgba,
+          activeRaster.width,
+          activeRaster.height,
+          {
+            model: mattingModel,
+            shadowTrim,
+            decontaminateEdges,
+            onProgress: (pct, msg) => {
+              setMattingProgress(pct);
+              setMattingStatus(msg);
+            },
+          }
+        );
+        maskOverlay = matte.maskOverlayDataUrl;
+        setLastMaskOverlayUrl(maskOverlay);
+        freshlyCreatedSubject = {
+          id: `layer-ai-subject-${Date.now()}`,
+          name: `Chủ thể AI (${mattingModel === 'rmbg-1.4' ? 'RMBG-1.4' : 'MODNet'})`,
+          kind: 'subject',
+          visible: true,
+          dataUrl: rgbaToDataUrl(matte.subjectRgba, matte.width, matte.height),
+          rgba: matte.subjectRgba,
+          width: matte.width,
+          height: matte.height,
+        };
+      }
+
+      setMattingStatus(`Đang gọi ${bgRestoreProvider.toUpperCase()} khôi phục nền hậu kỳ sạch...`);
+      const borderHint = sampleBorderColorSummary(
+        activeRaster.rgba,
+        activeRaster.width,
+        activeRaster.height
+      );
+      const { dataUrl, providerLabel } = await restoreBackgroundWithAi(
+        activeRaster.dataUrl,
+        maskOverlay,
+        activeRaster.width,
+        activeRaster.height,
+        enhanceConfig,
+        bgRestoreProvider,
+        borderHint
+      );
+
+      // Resize/align AI restored background cleanly to exact canvas dimensions
+      const decoded = await decodeImageSourceToRaster(dataUrl, 'ai-bg.png', 0);
+      const canvas = document.createElement('canvas');
+      canvas.width = activeRaster.width;
+      canvas.height = activeRaster.height;
+      const ctx = canvas.getContext('2d')!;
+      const img = new Image();
+      await new Promise<void>((res, rej) => {
+        img.onload = () => res();
+        img.onerror = () => rej(new Error('Không thể giải mã ảnh nền từ AI.'));
+        img.src = decoded.dataUrl;
+      });
+      ctx.drawImage(img, 0, 0, activeRaster.width, activeRaster.height);
+      const alignedRgba = ctx.getImageData(0, 0, activeRaster.width, activeRaster.height).data;
+      const alignedDataUrl = canvas.toDataURL('image/png');
+
+      const aiBgLayer: UiLayerItem = {
+        id: `layer-bg-ai-${Date.now()}`,
+        name: `Nền hậu kỳ (${providerLabel})`,
+        kind: 'background',
+        visible: true,
+        dataUrl: alignedDataUrl,
+        rgba: alignedRgba,
+        width: activeRaster.width,
+        height: activeRaster.height,
+      };
+
+      setLayers((prev) => {
+        const base = freshlyCreatedSubject && prev.length === 0 ? [freshlyCreatedSubject] : [...prev];
+        const bgIdx = base.findIndex((l) => l.kind === 'background');
+        if (bgIdx >= 0) {
+          base[bgIdx] = aiBgLayer;
+          return base;
+        }
+        return [...base, aiBgLayer];
+      });
+      setViewMode('layers');
+      setLayerSuccess(`Đã khôi phục nền hậu kỳ hoàn chỉnh bằng ${providerLabel}!`);
+      setMattingStatus(null);
+    } catch (err) {
+      setLayerError(err instanceof Error ? err.message : String(err));
+      setMattingStatus(null);
+    } finally {
+      setIsRestoringBg(false);
     }
   };
 
@@ -810,6 +1001,15 @@ export default function App() {
           outUrl = await enhanceWithOpenRouter(originalRaster.dataUrl, enhanceConfig);
         } else if (enhanceConfig.provider === 'openai') {
           outUrl = await enhanceWithOpenAI(originalRaster.dataUrl, enhanceConfig);
+        } else if (enhanceConfig.provider === 'pollinations' || enhanceConfig.provider === 'huggingface') {
+          const gen = await generateImageFromPrompt(
+            enhanceConfig.customPrompt.trim() ||
+              'ultra crisp clean vector-ready studio illustration, sharp edges, flat vibrant colors',
+            originalRaster.width,
+            originalRaster.height,
+            enhanceConfig
+          );
+          outUrl = gen.dataUrl;
         } else {
           outUrl = await enhanceWithCustomEndpoint(originalRaster.dataUrl, enhanceConfig);
         }
@@ -824,6 +1024,31 @@ export default function App() {
         );
       }
       setViewMode('dual');
+    } catch (err) {
+      setEnhanceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsEnhancing(false);
+    }
+  };
+
+  const handleGenerateNewImage = async (prompt: string) => {
+    setIsEnhancing(true);
+    setEnhanceError(null);
+    setEnhanceSuccess(null);
+    try {
+      const { dataUrl, providerLabel } = await generateImageFromPrompt(prompt, 1024, 1024, enhanceConfig);
+      const raster = await decodeImageSourceToRaster(dataUrl, 'ai-generated.png', MAX_TRACE_LONG_EDGE);
+      setOriginalRaster(raster);
+      setActiveRaster(raster);
+      setUpscaledPngUrl(dataUrl);
+      setIsEnhanced(false);
+      setLayers([]);
+      setLastMaskOverlayUrl(null);
+      setOptions((prev) => ({ ...prev, bgSeeds: [], customPalette: [], smoothBrushStrokes: [] }));
+      setViewMode('dual');
+      setEnhanceSuccess(
+        `Đã tạo ảnh mới từ ${providerLabel} (${raster.width}×${raster.height}) và tự động chuyển Vector!`
+      );
     } catch (err) {
       setEnhanceError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1608,8 +1833,23 @@ export default function App() {
                 hasImage={Boolean(activeRaster)}
                 layers={layers}
                 isDecomposing={isDecomposing}
+                isRestoringBg={isRestoringBg}
                 isExportingMultiSvg={isExportingMultiSvg}
                 layerError={layerError}
+                layerSuccess={layerSuccess}
+                mattingModel={mattingModel}
+                onMattingModelChange={setMattingModel}
+                shadowTrim={shadowTrim}
+                onShadowTrimChange={setShadowTrim}
+                decontaminateEdges={decontaminateEdges}
+                onDecontaminateEdgesChange={setDecontaminateEdges}
+                mattingProgress={mattingProgress}
+                mattingStatus={mattingStatus}
+                hasSubjectMask={Boolean(lastMaskOverlayUrl)}
+                onRunAiSubjectMatting={handleRunAiSubjectMatting}
+                bgRestoreProvider={bgRestoreProvider}
+                onBgRestoreProviderChange={setBgRestoreProvider}
+                onRestoreBackgroundAi={handleRestoreBackgroundAi}
                 boxCutoutActive={pickTool === 'box-cutout'}
                 boxTolerance={boxTolerance}
                 onBoxToleranceChange={setBoxTolerance}
@@ -1657,6 +1897,7 @@ export default function App() {
                 enhanceSuccess={enhanceSuccess}
                 upscaledPngUrl={upscaledPngUrl}
                 onRunEnhance={handleRunEnhance}
+                onGenerateNewImage={handleGenerateNewImage}
                 onRevertOriginal={handleRevertOriginal}
                 onDownloadUpscaledPng={handleDownloadUpscaledPng}
                 lang={lang}

@@ -4,6 +4,7 @@ import {
   enhanceLocalBuffer,
   extractBoxLayerBuffer,
   generateCustomKPaletteBuffer,
+  inpaintMaskBuffer,
   traceImageBuffer,
 } from './vectorizer';
 import type { LocalEnhanceOptions, RectBox, TraceOptions } from './types';
@@ -62,6 +63,14 @@ export type WorkerRequest =
       tolerance: number;
       inpaintSource: boolean;
       name?: string;
+    }
+  | {
+      id: number;
+      type: 'inpaint-mask';
+      rgba: Uint8ClampedArray;
+      mask: Uint8Array;
+      width: number;
+      height: number;
     };
 
 self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
@@ -128,6 +137,17 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
           inpaintedBg: out.inpaintedBg,
         },
         { transfer: transfers }
+      );
+    } else if (msg.type === 'inpaint-mask') {
+      const rgba = inpaintMaskBuffer(msg.rgba, msg.mask, msg.width, msg.height);
+      self.postMessage(
+        {
+          id: msg.id,
+          ok: true,
+          type: 'inpaint-mask',
+          rgba,
+        },
+        { transfer: [rgba.buffer] }
       );
     }
   } catch (err) {

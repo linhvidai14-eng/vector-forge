@@ -1,5 +1,71 @@
-export type EnhanceProvider = 'local' | 'gemini' | 'openrouter' | 'openai' | 'custom';
+export type EnhanceProvider =
+  | 'local'
+  | 'gemini'
+  | 'pollinations'
+  | 'huggingface'
+  | 'openrouter'
+  | 'openai'
+  | 'custom';
 export type EnhancePreset = 'logo-clean' | 'illustration-sharp' | 'deblur-bg';
+
+export interface FreeApiCatalogEntry {
+  id: string;
+  name: string;
+  provider: EnhanceProvider | 'matting-local';
+  githubRepo: string;
+  keyUrl: string;
+  tierBadge: string;
+  capabilities: string;
+}
+
+/** Curated top open-source & free-tier AI APIs from GitHub (free-llm-api-resources / pollinations / HF / Google AI) */
+export const GITHUB_FREE_API_CATALOG: FreeApiCatalogEntry[] = [
+  {
+    id: 'gemini-free',
+    name: 'Google Gemini Free API (AI Studio)',
+    provider: 'gemini',
+    githubRepo: 'google-gemini/cookbook',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    tierBadge: 'Miễn phí (Free Tier)',
+    capabilities: 'Khôi phục nền hậu kỳ, Làm nét AI, Tạo ảnh từ prompt',
+  },
+  {
+    id: 'pollinations-free',
+    name: 'Pollinations.ai (Flux / Kontext)',
+    provider: 'pollinations',
+    githubRepo: 'pollinations/pollinations',
+    keyUrl: 'https://enter.pollinations.ai',
+    tierBadge: 'Miễn phí / Không cần thẻ',
+    capabilities: 'Tạo ảnh & Tạo nền Studio sạch trực tiếp từ trình duyệt',
+  },
+  {
+    id: 'huggingface-free',
+    name: 'Hugging Face Free Inference',
+    provider: 'huggingface',
+    githubRepo: 'huggingface/diffusers',
+    keyUrl: 'https://huggingface.co/settings/tokens',
+    tierBadge: 'Miễn phí (HF Token)',
+    capabilities: 'FLUX.1-schnell, SDXL, Qwen-Image tạo ảnh & tái tạo nền',
+  },
+  {
+    id: 'openrouter-oauth',
+    name: 'OpenRouter (Đăng nhập Google 1 chạm)',
+    provider: 'openrouter',
+    githubRepo: 'OpenRouterTeam/openrouter-runner',
+    keyUrl: 'https://openrouter.ai/keys',
+    tierBadge: 'OAuth 1-Click',
+    capabilities: 'Tự cấp Key qua Google, gọi Gemini Image & GPT-Image',
+  },
+  {
+    id: 'rmbg-local',
+    name: 'BRIA RMBG-1.4 + MODNet (ONNX WebGPU)',
+    provider: 'matting-local',
+    githubRepo: 'briaai/RMBG-1.4',
+    keyUrl: 'https://huggingface.co/briaai/RMBG-1.4',
+    tierBadge: '100% Miễn phí cục bộ',
+    capabilities: 'Tách chủ thể nhân vật & khử bóng chân ngay trên GPU trình duyệt',
+  },
+];
 
 export interface DetectedModelInfo {
   id: string;
@@ -20,6 +86,12 @@ export interface AiEnhanceConfig {
   geminiModel: string;
   geminiDetectedModels: DetectedModelInfo[];
   geminiTierSummary: string;
+  // Pollinations.ai Free API (github.com/pollinations/pollinations)
+  pollinationsApiKey: string;
+  pollinationsModel: string;
+  // Hugging Face Free Serverless Inference (huggingface.co/settings/tokens)
+  hfApiKey: string;
+  hfModel: string;
   // OpenRouter (1-Click Google/OAuth PKCE!)
   openrouterApiKey: string;
   openrouterModel: string;
@@ -75,6 +147,10 @@ export const DEFAULT_AI_ENHANCE_CONFIG: AiEnhanceConfig = {
   geminiModel: 'gemini-2.5-flash-image',
   geminiDetectedModels: [],
   geminiTierSummary: '',
+  pollinationsApiKey: '',
+  pollinationsModel: 'flux',
+  hfApiKey: '',
+  hfModel: 'black-forest-labs/FLUX.1-schnell',
   openrouterApiKey: '',
   openrouterModel: 'google/gemini-2.5-flash-image-preview',
   openaiApiKey: '',
@@ -478,4 +554,364 @@ export async function decomposeWithQwenLayeredApi(
       (idx === rawLayers.length - 1 ? 'Nền hậu kỳ (AI)' : `AI Layer ${idx + 1}`);
     return { name, dataUrl };
   });
+}
+
+// --- AI Background Restoration & Free API Hub Image Generation ---
+
+const BG_RESTORE_PROMPT =
+  'You are an expert studio photo retoucher. Image 1 is the original image. Image 2 marks the exact foreground subject and floor cast-shadow area in bright magenta (#FF00FF). Completely erase the entire foreground subject and ALL cast shadows inside the magenta region, and seamlessly reconstruct ONLY the clean empty background behind it — matching the exact surrounding color gradient, studio lighting, floor horizon, perspective, and subtle texture. Return ONLY the spotless empty background with identical dimensions and framing to Image 1, with zero trace, outline, or ghost of the removed subject.';
+
+/**
+ * Sample representative border hex colors (top, bottom, left, right) so even text-only free APIs
+ * (Pollinations / HuggingFace FLUX) can generate a matching seamless studio backdrop!
+ */
+export function sampleBorderColorSummary(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): { topHex: string; bottomHex: string; sideHex: string } {
+  const avgRegion = (x0: number, y0: number, x1: number, y1: number) => {
+    let r = 0, g = 0, b = 0, c = 0;
+    const sx = Math.max(1, Math.floor((x1 - x0) / 24));
+    const sy = Math.max(1, Math.floor((y1 - y0) / 16));
+    for (let y = y0; y < y1; y += sy) {
+      for (let x = x0; x < x1; x += sx) {
+        const o = (y * width + x) * 4;
+        if (rgba[o + 3] < 128) continue;
+        r += rgba[o];
+        g += rgba[o + 1];
+        b += rgba[o + 2];
+        c++;
+      }
+    }
+    if (c === 0) return '#ffffff';
+    const h = (v: number) => Math.max(0, Math.min(255, Math.round(v / c))).toString(16).padStart(2, '0');
+    return `#${h(r)}${h(g)}${h(b)}`;
+  };
+  const topHex = avgRegion(0, 0, width, Math.max(8, Math.floor(height * 0.08)));
+  const bottomHex = avgRegion(0, Math.floor(height * 0.92), width, height);
+  const sideHex = avgRegion(0, Math.floor(height * 0.25), Math.max(8, Math.floor(width * 0.08)), Math.floor(height * 0.75));
+  return { topHex, bottomHex, sideHex };
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Không thể đọc dữ liệu ảnh trả về từ API.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Restore clean empty background using Google Gemini Free API (preferred), OpenRouter, OpenAI,
+ * Hugging Face Free Inference, or Pollinations.ai Free API!
+ */
+export async function restoreBackgroundWithAi(
+  originalDataUrl: string,
+  maskOverlayDataUrl: string,
+  width: number,
+  height: number,
+  cfg: AiEnhanceConfig,
+  providerOverride?: 'gemini' | 'openrouter' | 'pollinations' | 'huggingface' | 'openai',
+  borderHint?: { topHex: string; bottomHex: string; sideHex: string }
+): Promise<{ dataUrl: string; providerLabel: string }> {
+  // Auto-select best configured provider if not explicitly overridden
+  const chosen =
+    providerOverride ||
+    (cfg.geminiApiKey.trim()
+      ? 'gemini'
+      : cfg.openrouterApiKey.trim()
+        ? 'openrouter'
+        : cfg.openaiApiKey.trim()
+          ? 'openai'
+          : cfg.hfApiKey.trim()
+            ? 'huggingface'
+            : 'pollinations');
+
+  if (chosen === 'gemini') {
+    const apiKey = cfg.geminiApiKey.trim();
+    if (!apiKey) {
+      throw new Error(
+        'Chưa có Google Gemini API Key miễn phí. Bấm nút "Lấy Key Gemini miễn phí" tại aistudio.google.com/apikey rồi dán vào ô bên trên!'
+      );
+    }
+    const model = cfg.geminiModel.trim() || 'gemini-2.5-flash-image';
+    const orig = dataUrlToBase64(originalDataUrl);
+    const mask = dataUrlToBase64(maskOverlayDataUrl);
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body = {
+      contents: [
+        {
+          parts: [
+            { text: BG_RESTORE_PROMPT },
+            { inlineData: { mimeType: orig.mimeType, data: orig.base64 } },
+            { inlineData: { mimeType: mask.mimeType, data: mask.base64 } },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE', 'TEXT'],
+      },
+    };
+
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Gemini Free API lỗi (${resp.status}): ${errText.slice(0, 260)}`);
+    }
+
+    const data = await resp.json();
+    for (const cand of data?.candidates ?? []) {
+      for (const part of cand?.content?.parts ?? []) {
+        const inline = part?.inlineData || part?.inline_data;
+        if (inline?.data) {
+          const outMime = inline.mimeType || inline.mime_type || 'image/png';
+          return {
+            dataUrl: `data:${outMime};base64,${inline.data}`,
+            providerLabel: `Gemini (${model})`,
+          };
+        }
+      }
+    }
+    throw new Error(
+      'Gemini chưa trả về ảnh nền mới. Hãy thử chọn model `gemini-2.5-flash-image` hoặc `gemini-2.0-flash-exp-image-generation` ở tab Upscale AI.'
+    );
+  }
+
+  if (chosen === 'openrouter') {
+    const apiKey = cfg.openrouterApiKey.trim();
+    if (!apiKey) throw new Error('Chưa kết nối OpenRouter. Vào tab Upscale AI để đăng nhập Google 1 chạm.');
+    const model = cfg.openrouterModel.trim() || 'google/gemini-2.5-flash-image-preview';
+    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': window.location.origin,
+        'X-Title': 'VectorForge',
+      },
+      body: JSON.stringify({
+        model,
+        modalities: ['image', 'text'],
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: BG_RESTORE_PROMPT },
+              { type: 'image_url', image_url: { url: originalDataUrl } },
+              { type: 'image_url', image_url: { url: maskOverlayDataUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`OpenRouter lỗi (${resp.status}): ${errText.slice(0, 240)}`);
+    }
+    const data = await resp.json();
+    const msg = data?.choices?.[0]?.message;
+    const imgUrl =
+      msg?.images?.[0]?.image_url?.url ||
+      msg?.images?.[0]?.url ||
+      (Array.isArray(msg?.content)
+        ? msg.content.find((c: any) => c.type === 'image_url')?.image_url?.url
+        : null);
+    if (!imgUrl) throw new Error('OpenRouter không trả về ảnh nền.');
+    return { dataUrl: imgUrl, providerLabel: `OpenRouter (${model})` };
+  }
+
+  if (chosen === 'openai') {
+    const outUrl = await enhanceWithOpenAI(originalDataUrl, {
+      ...cfg,
+      customPrompt: BG_RESTORE_PROMPT,
+    });
+    return { dataUrl: outUrl, providerLabel: `OpenAI (${cfg.openaiModel})` };
+  }
+
+  const hintText = borderHint
+    ? `seamless clean empty minimalist studio backdrop gradient transitioning smoothly from ${borderHint.topHex} at top and ${borderHint.sideHex} at sides to ${borderHint.bottomHex} smooth floor horizon, completely empty background, zero characters, zero objects, zero shadows, soft studio lighting, high resolution`
+    : 'seamless clean empty minimalist studio backdrop with smooth soft gradient lighting, completely empty background, zero characters, zero objects, high resolution';
+
+  if (chosen === 'huggingface') {
+    const dataUrl = await generateWithHuggingFace(hintText, cfg);
+    return { dataUrl, providerLabel: `Hugging Face (${cfg.hfModel})` };
+  }
+
+  // Default zero-key / free fallback: Pollinations.ai (github.com/pollinations/pollinations)
+  const dataUrl = await generateWithPollinations(hintText, width, height, cfg);
+  return { dataUrl, providerLabel: `Pollinations.ai (${cfg.pollinationsModel || 'flux'})` };
+}
+
+/**
+ * Generate a clean studio image / vector-ready artwork via Pollinations.ai Free API (github.com/pollinations/pollinations).
+ */
+export async function generateWithPollinations(
+  prompt: string,
+  width: number,
+  height: number,
+  cfg: AiEnhanceConfig
+): Promise<string> {
+  const w = Math.max(256, Math.min(1280, Math.round(width / 16) * 16));
+  const h = Math.max(256, Math.min(1280, Math.round(height / 16) * 16));
+  const model = (cfg.pollinationsModel || 'flux').trim();
+  const seed = Math.floor(Math.random() * 999999);
+  const key = cfg.pollinationsApiKey.trim();
+
+  const params = new URLSearchParams({
+    model,
+    width: String(w),
+    height: String(h),
+    seed: String(seed),
+    nologo: 'true',
+  });
+  if (key) params.set('key', key);
+
+  const endpoints = [
+    `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`,
+    `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`,
+  ];
+
+  let lastErr = '';
+  for (const url of endpoints) {
+    try {
+      const headers: Record<string, string> = {};
+      if (key) headers['Authorization'] = `Bearer ${key}`;
+      const resp = await fetch(url, { headers });
+      if (!resp.ok) {
+        lastErr = `HTTP ${resp.status}`;
+        continue;
+      }
+      const ctype = resp.headers.get('content-type') || '';
+      if (!ctype.startsWith('image/')) {
+        lastErr = `Không phải dữ liệu ảnh (${ctype})`;
+        continue;
+      }
+      const blob = await resp.blob();
+      return await blobToDataUrl(blob);
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+  throw new Error(
+    `Pollinations.ai đang bận hoặc yêu cầu key miễn phí từ enter.pollinations.ai (${lastErr}). Bạn có thể dùng Google Gemini Free API!`
+  );
+}
+
+/**
+ * Generate an image via Hugging Face Free Serverless Inference (FLUX.1-schnell / SDXL).
+ */
+export async function generateWithHuggingFace(
+  prompt: string,
+  cfg: AiEnhanceConfig
+): Promise<string> {
+  const token = cfg.hfApiKey.trim();
+  if (!token) {
+    throw new Error('Vui lòng nhập Hugging Face Token miễn phí (lấy tại huggingface.co/settings/tokens).');
+  }
+  const model = (cfg.hfModel || 'black-forest-labs/FLUX.1-schnell').trim();
+  const url = `https://router.huggingface.co/hf-inference/models/${model}`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ inputs: prompt }),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Hugging Face API lỗi (${resp.status}): ${errText.slice(0, 240)}`);
+  }
+  const blob = await resp.blob();
+  return await blobToDataUrl(blob);
+}
+
+/**
+ * Generate a brand-new vector-ready image from a text prompt using any configured Free AI API
+ * (Google Gemini Free, Pollinations.ai Free, Hugging Face Free, or OpenRouter).
+ */
+export async function generateImageFromPrompt(
+  prompt: string,
+  width: number,
+  height: number,
+  cfg: AiEnhanceConfig
+): Promise<{ dataUrl: string; providerLabel: string }> {
+  const cleanPrompt = prompt.trim();
+  if (!cleanPrompt) throw new Error('Vui lòng nhập mô tả ảnh muốn tạo.');
+
+  if (cfg.provider === 'gemini') {
+    const apiKey = cfg.geminiApiKey.trim();
+    if (!apiKey) throw new Error('Vui lòng nhập Google Gemini API Key miễn phí.');
+    const model = cfg.geminiModel.trim() || 'gemini-2.5-flash-image';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: cleanPrompt }] }],
+        generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Gemini tạo ảnh lỗi (${resp.status}): ${errText.slice(0, 240)}`);
+    }
+    const data = await resp.json();
+    for (const cand of data?.candidates ?? []) {
+      for (const part of cand?.content?.parts ?? []) {
+        const inline = part?.inlineData || part?.inline_data;
+        if (inline?.data) {
+          return {
+            dataUrl: `data:${inline.mimeType || inline.mime_type || 'image/png'};base64,${inline.data}`,
+            providerLabel: `Gemini (${model})`,
+          };
+        }
+      }
+    }
+    throw new Error('Gemini không trả về ảnh.');
+  }
+
+  if (cfg.provider === 'huggingface') {
+    const dataUrl = await generateWithHuggingFace(cleanPrompt, cfg);
+    return { dataUrl, providerLabel: `Hugging Face (${cfg.hfModel})` };
+  }
+
+  if (cfg.provider === 'openrouter') {
+    const apiKey = cfg.openrouterApiKey.trim();
+    if (!apiKey) throw new Error('Vui lòng đăng nhập OpenRouter hoặc nhập API Key.');
+    const model = cfg.openrouterModel.trim() || 'google/gemini-2.5-flash-image-preview';
+    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': window.location.origin,
+        'X-Title': 'VectorForge',
+      },
+      body: JSON.stringify({
+        model,
+        modalities: ['image', 'text'],
+        messages: [{ role: 'user', content: cleanPrompt }],
+      }),
+    });
+    if (!resp.ok) throw new Error(`OpenRouter lỗi (${resp.status})`);
+    const data = await resp.json();
+    const msg = data?.choices?.[0]?.message;
+    const imgUrl = msg?.images?.[0]?.image_url?.url || msg?.images?.[0]?.url;
+    if (!imgUrl) throw new Error('OpenRouter không trả về ảnh.');
+    return { dataUrl: imgUrl, providerLabel: `OpenRouter (${model})` };
+  }
+
+  // Pollinations.ai free fallback (works even from 'pollinations' or 'local' mode!)
+  const dataUrl = await generateWithPollinations(cleanPrompt, width || 1024, height || 1024, cfg);
+  return { dataUrl, providerLabel: `Pollinations.ai (${cfg.pollinationsModel || 'flux'})` };
 }

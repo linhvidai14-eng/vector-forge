@@ -200,6 +200,25 @@ export function useVectorWorker() {
     [callWorker]
   );
 
+  const inpaintMask = useCallback(
+    async (
+      rgba: Uint8ClampedArray,
+      mask: Uint8Array,
+      width: number,
+      height: number
+    ): Promise<Uint8ClampedArray> => {
+      const res = await callWorker<{ rgba: Uint8ClampedArray }>({
+        type: 'inpaint-mask',
+        rgba: new Uint8ClampedArray(rgba),
+        mask: new Uint8Array(mask),
+        width,
+        height,
+      });
+      return res.rgba;
+    },
+    [callWorker]
+  );
+
   return {
     traceImage,
     analyzePalettes,
@@ -207,5 +226,6 @@ export function useVectorWorker() {
     enhanceLocal,
     decomposePosterLayers,
     extractBoxLayer,
+    inpaintMask,
   };
 }

@@ -13,6 +13,7 @@ import {
 import {
   detectGeminiModels,
   ENHANCE_PRESET_PROMPTS,
+  GITHUB_FREE_API_CATALOG,
   startOpenRouterOAuth,
   type AiEnhanceConfig,
   type EnhancePreset,
@@ -30,6 +31,7 @@ interface AiEnhancePanelProps {
   enhanceSuccess: string | null;
   upscaledPngUrl: string | null;
   onRunEnhance: () => void;
+  onGenerateNewImage: (prompt: string) => void;
   onRevertOriginal: () => void;
   onDownloadUpscaledPng: () => void;
   lang: Lang;
@@ -46,6 +48,7 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
   enhanceSuccess,
   upscaledPngUrl,
   onRunEnhance,
+  onGenerateNewImage,
   onRevertOriginal,
   onDownloadUpscaledPng,
   lang,
@@ -53,6 +56,8 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
 }) => {
   const [isDetectingGemini, setIsDetectingGemini] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
+  const [genPrompt, setGenPrompt] = useState('');
+  const [showFreeHub, setShowFreeHub] = useState(false);
 
   const set = <K extends keyof AiEnhanceConfig>(key: K, value: AiEnhanceConfig[K]) => {
     onChange({ ...config, [key]: value });
@@ -81,7 +86,9 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
 
   const providers: { id: EnhanceProvider; label: string }[] = [
     { id: 'local', label: lang === 'vi' ? 'Upscale 2×–8× (Miễn phí)' : 'Local 2×–8× (Free)' },
-    { id: 'gemini', label: 'Google Gemini' },
+    { id: 'gemini', label: 'Gemini Free API' },
+    { id: 'pollinations', label: 'Pollinations (Free)' },
+    { id: 'huggingface', label: 'Hugging Face (Free)' },
     { id: 'openrouter', label: lang === 'vi' ? 'Google 1-Click (OR)' : 'OpenRouter OAuth' },
     { id: 'openai', label: 'OpenAI / ChatGPT' },
     { id: 'custom', label: 'Real-ESRGAN / GPU' },
@@ -256,6 +263,79 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
                 />
               )}
             </div>
+          </div>
+        )}
+
+        {/* 2b. Pollinations.ai Free API (github.com/pollinations/pollinations) */}
+        {config.provider === 'pollinations' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+            <div className="alert-box alert-info" style={{ fontSize: 11.5 }}>
+              {lang === 'vi'
+                ? 'Nguồn mở từ GitHub (pollinations/pollinations) — tạo ảnh & khôi phục nền studio bằng Flux / Kontext miễn phí, không cần thẻ tín dụng.'
+                : 'Open-source GitHub Free API (pollinations/pollinations) — generate vector-ready images & clean backdrops with Flux / Kontext.'}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <select
+                className="select-input"
+                value={config.pollinationsModel}
+                onChange={(e) => set('pollinationsModel', e.target.value)}
+              >
+                <option value="flux">FLUX (Miễn phí)</option>
+                <option value="turbo">Turbo (Cực nhanh)</option>
+                <option value="kontext">Kontext (Chỉnh ảnh)</option>
+              </select>
+              <a
+                href="https://enter.pollinations.ai"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm"
+                style={{ textDecoration: 'none' }}
+              >
+                <ExternalLink size={12} />
+                Key (Tuỳ chọn)
+              </a>
+            </div>
+            <input
+              type="password"
+              className="text-input"
+              placeholder="Pollinations Key (Không bắt buộc)"
+              value={config.pollinationsApiKey}
+              onChange={(e) => set('pollinationsApiKey', e.target.value)}
+            />
+          </div>
+        )}
+
+        {/* 2c. Hugging Face Free Inference */}
+        {config.provider === 'huggingface' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <a
+                href="https://huggingface.co/settings/tokens"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm"
+                style={{ flex: 1, textDecoration: 'none' }}
+              >
+                <ExternalLink size={12} />
+                {lang === 'vi' ? 'Lấy HF Token Miễn phí' : 'Get Free HF Token'}
+              </a>
+            </div>
+            <input
+              type="password"
+              className="text-input"
+              placeholder="hf_..."
+              value={config.hfApiKey}
+              onChange={(e) => set('hfApiKey', e.target.value)}
+            />
+            <select
+              className="select-input"
+              value={config.hfModel}
+              onChange={(e) => set('hfModel', e.target.value)}
+            >
+              <option value="black-forest-labs/FLUX.1-schnell">FLUX.1-schnell (Nhanh, siêu đẹp)</option>
+              <option value="stabilityai/stable-diffusion-xl-base-1.0">SDXL Base 1.0</option>
+              <option value="black-forest-labs/FLUX.1-dev">FLUX.1-dev (Chi tiết cao)</option>
+            </select>
           </div>
         )}
 
@@ -459,6 +539,110 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
             {enhanceSuccess}
           </div>
         )}
+      </div>
+
+      {/* Text-to-Image Generator from Free API Hub (for generating fresh logos/mascots/backgrounds straight to vector!) */}
+      <div className="panel-section">
+        <div className="section-title">
+          <span>
+            {lang === 'vi'
+              ? 'Tạo Ảnh Mới Từ Kho API Free → Vector'
+              : 'Generate New Image (Free API Hub)'}
+          </span>
+        </div>
+        <textarea
+          className="textarea-input"
+          style={{ minHeight: 54 }}
+          value={genPrompt}
+          onChange={(e) => setGenPrompt(e.target.value)}
+          placeholder={
+            lang === 'vi'
+              ? 'VD: cute 3D mascot character on clean white background, minimalist flat vector logo...'
+              : 'e.g. minimalist flat vector fox logo on pure white background...'
+          }
+        />
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={!genPrompt.trim() || isEnhancing}
+          onClick={() => onGenerateNewImage(genPrompt)}
+        >
+          {isEnhancing ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+          {lang === 'vi'
+            ? `Tạo ảnh bằng ${config.provider === 'local' ? 'Pollinations Free' : config.provider.toUpperCase()}`
+            : 'Generate & Vectorize'}
+        </button>
+
+        {/* Curated GitHub Free API Hub Directory */}
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ width: '100%' }}
+            onClick={() => setShowFreeHub((s) => !s)}
+          >
+            {showFreeHub
+              ? 'Ẩn Kho Liên Kết API AI Miễn Phí (GitHub)'
+              : 'Mở Kho Liên Kết API AI Miễn Phí (GitHub Hub)'}
+          </button>
+
+          {showFreeHub && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+              {GITHUB_FREE_API_CATALOG.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    padding: '7px 9px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.55)',
+                    border: '1px solid var(--border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 11.5 }}>{item.name}</strong>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 99,
+                        background: 'rgba(56, 189, 248, 0.16)',
+                        color: '#7dd3fc',
+                      }}
+                    >
+                      {item.tierBadge}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{item.capabilities}</div>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                    <a
+                      href={item.keyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-sm"
+                      style={{ textDecoration: 'none', fontSize: 10.5, padding: '3px 7px' }}
+                    >
+                      <ExternalLink size={10} />
+                      Lấy Key / Repo
+                    </a>
+                    {item.provider !== 'matting-local' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        style={{ fontSize: 10.5, padding: '3px 7px' }}
+                        onClick={() => set('provider', item.provider as EnhanceProvider)}
+                      >
+                        Chọn nguồn này
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

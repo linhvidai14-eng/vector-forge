@@ -103,3 +103,12 @@ export function extractBoxLayerBuffer(
   const inpaintedBg = inpaintSource ? inpaintBackground(rgba, mask, width, height) : undefined;
   return { layer, inpaintedBg };
 }
+
+export function inpaintMaskBuffer(
+  rgba: Uint8ClampedArray,
+  mask: Uint8Array,
+  width: number,
+  height: number
+): Uint8ClampedArray {
+  return inpaintBackground(rgba, mask, width, height);
+}
