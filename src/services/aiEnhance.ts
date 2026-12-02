@@ -633,55 +633,72 @@ export async function restoreBackgroundWithAi(
     const apiKey = cfg.geminiApiKey.trim();
     if (!apiKey) {
       throw new Error(
-        'Chưa có Google Gemini API Key miễn phí. Bấm nút "Lấy Key Gemini miễn phí" tại aistudio.google.com/apikey rồi dán vào ô bên trên!'
+        'Chưa có Google Gemini API Key. Bạn có thể chọn "LaMa Neural AI (Miễn phí 100%)" không cần Key, hoặc bấm "Lấy Key" từ Google AI Studio (aistudio.google.com/apikey) rồi dán vào đây.'
       );
     }
-    const model = cfg.geminiModel.trim() || 'gemini-2.5-flash-image';
+
+    // Try user's configured model first, then auto-fallback across free-tier Gemini image models!
+    const candidatesToTry = Array.from(
+      new Set([
+        cfg.geminiModel.trim() || 'gemini-2.5-flash-image',
+        ...(cfg.geminiDetectedModels || []).map((m) => m.id),
+        'gemini-2.5-flash-image',
+        'gemini-2.0-flash-exp-image-generation',
+        'gemini-2.0-flash-preview-image-generation',
+      ])
+    ).filter(Boolean);
+
     const orig = dataUrlToBase64(originalDataUrl);
     const mask = dataUrlToBase64(maskOverlayDataUrl);
+    const errors: string[] = [];
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const body = {
-      contents: [
-        {
-          parts: [
-            { text: BG_RESTORE_PROMPT },
-            { inlineData: { mimeType: orig.mimeType, data: orig.base64 } },
-            { inlineData: { mimeType: mask.mimeType, data: mask.base64 } },
-          ],
+    for (const model of candidatesToTry) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const body = {
+        contents: [
+          {
+            parts: [
+              { text: BG_RESTORE_PROMPT },
+              { inlineData: { mimeType: orig.mimeType, data: orig.base64 } },
+              { inlineData: { mimeType: mask.mimeType, data: mask.base64 } },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['IMAGE', 'TEXT'],
         },
-      ],
-      generationConfig: {
-        responseModalities: ['IMAGE', 'TEXT'],
-      },
-    };
+      };
 
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
 
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Gemini Free API lỗi (${resp.status}): ${errText.slice(0, 260)}`);
-    }
+      if (!resp.ok) {
+        const errText = await resp.text();
+        errors.push(`${model} (${resp.status}): ${errText.slice(0, 110)}`);
+        continue;
+      }
 
-    const data = await resp.json();
-    for (const cand of data?.candidates ?? []) {
-      for (const part of cand?.content?.parts ?? []) {
-        const inline = part?.inlineData || part?.inline_data;
-        if (inline?.data) {
-          const outMime = inline.mimeType || inline.mime_type || 'image/png';
-          return {
-            dataUrl: `data:${outMime};base64,${inline.data}`,
-            providerLabel: `Gemini (${model})`,
-          };
+      const data = await resp.json();
+      for (const cand of data?.candidates ?? []) {
+        for (const part of cand?.content?.parts ?? []) {
+          const inline = part?.inlineData || part?.inline_data;
+          if (inline?.data) {
+            const outMime = inline.mimeType || inline.mime_type || 'image/png';
+            return {
+              dataUrl: `data:${outMime};base64,${inline.data}`,
+              providerLabel: `Gemini (${model})`,
+            };
+          }
         }
       }
+      errors.push(`${model}: không trả về ảnh đầu ra`);
     }
+
     throw new Error(
-      'Gemini chưa trả về ảnh nền mới. Hãy thử chọn model `gemini-2.5-flash-image` hoặc `gemini-2.0-flash-exp-image-generation` ở tab Upscale AI.'
+      `Gemini API chưa xuất được ảnh (thường do gói Free Tier của key này bị giới hạn hạn mức tạo ảnh 0/ngày trên model Image). Chi tiết: ${errors.slice(0, 2).join(' | ')}. Mẹo: Chọn "LaMa Neural AI (62MB)" để khôi phục nền AI miễn phí không giới hạn ngay trên máy!`
     );
   }
 
@@ -774,10 +791,16 @@ export async function generateWithPollinations(
   });
   if (key) params.set('key', key);
 
-  const endpoints = [
-    `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`,
-    `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`,
-  ];
+  // Use public zero-key `image.pollinations.ai` first when no key is provided (`gen.pollinations.ai` returns 401 without key!)
+  const endpoints = key
+    ? [
+        `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`,
+        `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`,
+      ]
+    : [
+        `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`,
+        `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`,
+      ];
 
   let lastErr = '';
   for (const url of endpoints) {

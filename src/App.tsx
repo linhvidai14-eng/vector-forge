@@ -65,6 +65,10 @@ import {
   saveEnhanceConfig,
   type AiEnhanceConfig,
 } from './services/aiEnhance';
+import {
+  compositeInpaintOntoOriginal,
+  runNeuralBackgroundInpaint,
+} from './services/aiInpaint';
 import { runAiSubjectMatting, type MattingModelId } from './services/aiMatting';
 
 type SidebarTab = 'vectorize' | 'layers' | 'enhance' | 'batch' | 'export';
@@ -239,7 +243,8 @@ export default function App() {
   const [mattingProgress, setMattingProgress] = useState(0);
   const [mattingStatus, setMattingStatus] = useState<string | null>(null);
   const [lastMaskOverlayUrl, setLastMaskOverlayUrl] = useState<string | null>(null);
-  const [bgRestoreProvider, setBgRestoreProvider] = useState<BgRestoreProvider>('gemini');
+  const [lastInpaintMask, setLastInpaintMask] = useState<Uint8Array | null>(null);
+  const [bgRestoreProvider, setBgRestoreProvider] = useState<BgRestoreProvider>('lama');
   const [boxTolerance, setBoxTolerance] = useState(20);
   const [inpaintOnBox, setInpaintOnBox] = useState(true);
 
@@ -469,6 +474,7 @@ export default function App() {
     setSuggestedPalettes([]);
     setLayers([]);
     setLastMaskOverlayUrl(null);
+    setLastInpaintMask(null);
     setLayerSuccess(null);
     setMattingStatus(null);
     setMattingProgress(0);
@@ -609,7 +615,8 @@ export default function App() {
       );
 
       setLastMaskOverlayUrl(matte.maskOverlayDataUrl);
-      setMattingStatus('Đang vá nền hậu kỳ mịn đa tầng (Multi-Scale Pyramid)...');
+      setLastInpaintMask(matte.inpaintMask);
+      setMattingStatus('Đang vá nền hậu kỳ nhanh (bấm nút LaMa Neural AI bên dưới để khôi phục nền phức tạp siêu nét)...');
       const cleanBgRgba = await inpaintMask(
         activeRaster.rgba,
         matte.inpaintMask,
@@ -659,11 +666,12 @@ export default function App() {
     setLayerSuccess(null);
     try {
       let maskOverlay = lastMaskOverlayUrl;
+      let inpaintMaskData = lastInpaintMask;
       let freshlyCreatedSubject: UiLayerItem | null = null;
 
       // If user hasn't run AI subject masking yet, auto-run it first to get an exact subject+shadow mask!
-      if (!maskOverlay) {
-        setMattingStatus('Đang tự tạo mask chủ thể trước khi gửi AI khôi phục nền...');
+      if (!maskOverlay || !inpaintMaskData) {
+        setMattingStatus('Đang tự tạo mask chủ thể bằng BRIA RMBG-1.4...');
         const matte = await runAiSubjectMatting(
           activeRaster.dataUrl,
           activeRaster.rgba,
@@ -680,7 +688,9 @@ export default function App() {
           }
         );
         maskOverlay = matte.maskOverlayDataUrl;
+        inpaintMaskData = matte.inpaintMask;
         setLastMaskOverlayUrl(maskOverlay);
+        setLastInpaintMask(inpaintMaskData);
         freshlyCreatedSubject = {
           id: `layer-ai-subject-${Date.now()}`,
           name: `Chủ thể AI (${mattingModel === 'rmbg-1.4' ? 'RMBG-1.4' : 'MODNet'})`,
@@ -693,45 +703,74 @@ export default function App() {
         };
       }
 
-      setMattingStatus(`Đang gọi ${bgRestoreProvider.toUpperCase()} khôi phục nền hậu kỳ sạch...`);
-      const borderHint = sampleBorderColorSummary(
-        activeRaster.rgba,
-        activeRaster.width,
-        activeRaster.height
-      );
-      const { dataUrl, providerLabel } = await restoreBackgroundWithAi(
-        activeRaster.dataUrl,
-        maskOverlay,
-        activeRaster.width,
-        activeRaster.height,
-        enhanceConfig,
-        bgRestoreProvider,
-        borderHint
-      );
+      let finalRgba: Uint8ClampedArray;
+      let providerLabel: string;
 
-      // Resize/align AI restored background cleanly to exact canvas dimensions
-      const decoded = await decodeImageSourceToRaster(dataUrl, 'ai-bg.png', 0);
-      const canvas = document.createElement('canvas');
-      canvas.width = activeRaster.width;
-      canvas.height = activeRaster.height;
-      const ctx = canvas.getContext('2d')!;
-      const img = new Image();
-      await new Promise<void>((res, rej) => {
-        img.onload = () => res();
-        img.onerror = () => rej(new Error('Không thể giải mã ảnh nền từ AI.'));
-        img.src = decoded.dataUrl;
-      });
-      ctx.drawImage(img, 0, 0, activeRaster.width, activeRaster.height);
-      const alignedRgba = ctx.getImageData(0, 0, activeRaster.width, activeRaster.height).data;
-      const alignedDataUrl = canvas.toDataURL('image/png');
+      if (bgRestoreProvider === 'lama' || bgRestoreProvider === 'migan') {
+        // 100% Free Client-Side Neural Inpainting (LaMa 62MB or MI-GAN 28MB — preserves 100% of original unmasked pixels!)
+        const res = await runNeuralBackgroundInpaint(
+          activeRaster.rgba,
+          inpaintMaskData,
+          activeRaster.width,
+          activeRaster.height,
+          bgRestoreProvider,
+          (pct, msg) => {
+            setMattingProgress(pct);
+            setMattingStatus(msg);
+          }
+        );
+        finalRgba = res.rgba;
+        providerLabel = `${res.modelName} (${res.device.toUpperCase()}, ${(res.durationMs / 1000).toFixed(1)}s)`;
+      } else {
+        setMattingStatus(`Đang gọi ${bgRestoreProvider.toUpperCase()} khôi phục nền hậu kỳ sạch...`);
+        const borderHint = sampleBorderColorSummary(
+          activeRaster.rgba,
+          activeRaster.width,
+          activeRaster.height
+        );
+        const aiOut = await restoreBackgroundWithAi(
+          activeRaster.dataUrl,
+          maskOverlay,
+          activeRaster.width,
+          activeRaster.height,
+          enhanceConfig,
+          bgRestoreProvider,
+          borderHint
+        );
+        providerLabel = aiOut.providerLabel;
 
+        // Resize/align AI restored background cleanly to exact canvas dimensions AND composite strictly inside mask
+        // so 100% of original unmasked background content (petals, horizon, textures) NEVER drifts or disappears!
+        const decoded = await decodeImageSourceToRaster(aiOut.dataUrl, 'ai-bg.png', 0);
+        const canvas = document.createElement('canvas');
+        canvas.width = activeRaster.width;
+        canvas.height = activeRaster.height;
+        const ctx = canvas.getContext('2d')!;
+        const img = new Image();
+        await new Promise<void>((res, rej) => {
+          img.onload = () => res();
+          img.onerror = () => rej(new Error('Không thể giải mã ảnh nền từ AI.'));
+          img.src = decoded.dataUrl;
+        });
+        ctx.drawImage(img, 0, 0, activeRaster.width, activeRaster.height);
+        const alignedRgba = ctx.getImageData(0, 0, activeRaster.width, activeRaster.height).data;
+        finalRgba = compositeInpaintOntoOriginal(
+          activeRaster.rgba,
+          alignedRgba,
+          inpaintMaskData,
+          activeRaster.width,
+          activeRaster.height
+        );
+      }
+
+      const finalDataUrl = rgbaToDataUrl(finalRgba, activeRaster.width, activeRaster.height);
       const aiBgLayer: UiLayerItem = {
         id: `layer-bg-ai-${Date.now()}`,
         name: `Nền hậu kỳ (${providerLabel})`,
         kind: 'background',
         visible: true,
-        dataUrl: alignedDataUrl,
-        rgba: alignedRgba,
+        dataUrl: finalDataUrl,
+        rgba: finalRgba,
         width: activeRaster.width,
         height: activeRaster.height,
       };
@@ -746,7 +785,7 @@ export default function App() {
         return [...base, aiBgLayer];
       });
       setViewMode('layers');
-      setLayerSuccess(`Đã khôi phục nền hậu kỳ hoàn chỉnh bằng ${providerLabel}!`);
+      setLayerSuccess(`Đã khôi phục nền hậu kỳ giữ nguyên 100% ảnh gốc bằng ${providerLabel}!`);
       setMattingStatus(null);
     } catch (err) {
       setLayerError(err instanceof Error ? err.message : String(err));

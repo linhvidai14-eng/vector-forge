@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
+  KeyRound,
   Layers,
   Loader2,
   Package,
@@ -16,7 +17,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import type { AiEnhanceConfig } from '../services/aiEnhance';
+import { startOpenRouterOAuth, type AiEnhanceConfig } from '../services/aiEnhance';
 import type { MattingModelId } from '../services/aiMatting';
 import type { Lang } from '../i18n';
 
@@ -31,7 +32,7 @@ export interface UiLayerItem {
   height: number;
 }
 
-export type BgRestoreProvider = 'gemini' | 'openrouter' | 'pollinations' | 'huggingface';
+export type BgRestoreProvider = 'lama' | 'migan' | 'gemini' | 'openrouter';
 
 interface LayersPanelProps {
   hasImage: boolean;
@@ -233,35 +234,35 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
         )}
       </div>
 
-      {/* 2. AI Background Restoration via Gemini Free API / GitHub Free API Hub */}
+      {/* 2. Content-Preserving Neural AI Background Restoration (LaMa / MI-GAN / Gemini / OpenRouter) */}
       <div className="panel-section" style={{ borderColor: 'rgba(168, 85, 247, 0.35)' }}>
         <div className="section-title">
           <span style={{ color: '#d8b4fe' }}>
             {lang === 'vi'
-              ? 'Khôi Phục Nền Hậu Kỳ Bằng AI (Gemini / API Hub)'
-              : 'AI Background Restoration (Gemini / Free Hub)'}
+              ? 'Khôi Phục Nền Hậu Kỳ AI (Giữ 100% Ảnh Gốc)'
+              : 'Neural AI Background Restoration (100% Original Preserved)'}
           </span>
         </div>
 
         <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.45 }}>
           {lang === 'vi'
-            ? 'Dùng AI tạo sinh xóa sạch hoàn toàn nhân vật & bóng đổ, tái tạo lại hậu cảnh tự nhiên (đặc biệt hữu ích cho nền phức tạp).'
-            : 'Reconstructs a spotless empty background behind the masked subject using Gemini Free API or open free APIs.'}
+            ? 'Xóa sạch chủ thể & bóng đổ trong vùng mask, giữ nguyên 100% chi tiết nền gốc (đường chân tường, hoa rơi, ánh sáng) bằng Neural Inpainting thật (LaMa / MI-GAN chạy miễn phí không cần Key) hoặc Gemini API.'
+            : 'Reconstructs crisp wall/floor lines & background strictly inside the mask while keeping 100% of unmasked original pixels intact.'}
         </div>
 
         <div className="field">
           <div className="field-row">
-            <span>{lang === 'vi' ? 'Nguồn API khôi phục nền' : 'Restoration API Source'}</span>
+            <span>{lang === 'vi' ? 'Công nghệ khôi phục nền' : 'Inpainting Engine'}</span>
           </div>
           <select
             className="select-input"
             value={bgRestoreProvider}
             onChange={(e) => onBgRestoreProviderChange(e.target.value as BgRestoreProvider)}
           >
-            <option value="gemini">Google Gemini Free API (AI Studio — Khuyên dùng)</option>
-            <option value="pollinations">Pollinations.ai (Miễn phí / Không cần thẻ)</option>
-            <option value="openrouter">OpenRouter (Đăng nhập Google 1 chạm)</option>
-            <option value="huggingface">Hugging Face Free Inference (FLUX.1-schnell)</option>
+            <option value="lama">LaMa Neural AI (62MB WebGPU/WASM — Miễn phí 100%, Không cần Key)</option>
+            <option value="migan">MI-GAN v2 Neural AI (28MB — Siêu nhẹ, Miễn phí 100%, Không cần Key)</option>
+            <option value="gemini">Google Gemini Free API (AI Studio — Tự ghép giữ nền gốc)</option>
+            <option value="openrouter">OpenRouter (Đăng nhập Google 1 chạm — Tự ghép giữ nền gốc)</option>
           </select>
         </div>
 
@@ -272,7 +273,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 type="password"
                 className="text-input"
                 style={{ flex: 1 }}
-                placeholder="Dán Gemini Free API Key (AIza...)"
+                placeholder="Dán Gemini API Key (AIza...)"
                 value={enhanceConfig.geminiApiKey}
                 onChange={(e) =>
                   onEnhanceConfigChange({ ...enhanceConfig, geminiApiKey: e.target.value })
@@ -284,7 +285,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 rel="noopener noreferrer"
                 className="btn btn-sm"
                 style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
-                title="Lấy Gemini API Key miễn phí từ Google AI Studio"
+                title="Lấy Gemini API Key từ Google AI Studio"
               >
                 <ExternalLink size={11} />
                 Lấy Key
@@ -293,28 +294,27 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
           </div>
         )}
 
-        {bgRestoreProvider === 'huggingface' && (
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        {bgRestoreProvider === 'openrouter' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => startOpenRouterOAuth()}
+            >
+              <KeyRound size={12} />
+              {enhanceConfig.openrouterApiKey
+                ? 'Đã kết nối OpenRouter ✓ (Đổi tài khoản)'
+                : 'Đăng nhập Google qua OpenRouter (1 chạm)'}
+            </button>
             <input
               type="password"
               className="text-input"
-              style={{ flex: 1 }}
-              placeholder="Dán Hugging Face Token (hf_...)"
-              value={enhanceConfig.hfApiKey}
+              placeholder="Hoặc dán OpenRouter Key (sk-or-v1-...)"
+              value={enhanceConfig.openrouterApiKey}
               onChange={(e) =>
-                onEnhanceConfigChange({ ...enhanceConfig, hfApiKey: e.target.value })
+                onEnhanceConfigChange({ ...enhanceConfig, openrouterApiKey: e.target.value })
               }
             />
-            <a
-              href="https://huggingface.co/settings/tokens"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-sm"
-              style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
-            >
-              <ExternalLink size={11} />
-              Token
-            </a>
           </div>
         )}
 
@@ -322,8 +322,8 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
           type="button"
           className="btn"
           style={{
-            background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.25), rgba(59, 130, 246, 0.25))',
-            borderColor: 'rgba(168, 85, 247, 0.55)',
+            background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(59, 130, 246, 0.28))',
+            borderColor: 'rgba(168, 85, 247, 0.58)',
             color: '#f3e8ff',
           }}
           disabled={!hasImage || isDecomposing || isRestoringBg}
@@ -334,11 +334,11 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
             ? isRestoringBg
               ? 'AI đang tái tạo nền hậu kỳ...'
               : hasSubjectMask
-                ? 'Khôi phục nền sạch bằng AI (Theo Mask vừa tách)'
-                : 'Tự tạo Mask + Khôi phục nền bằng AI'
+                ? 'Khôi phục nền sạch (Giữ nguyên 100% nền gốc)'
+                : 'Tự tạo Mask + Khôi phục nền Neural AI'
             : isRestoringBg
               ? 'AI restoring clean background...'
-              : 'Restore Clean Background via AI'}
+              : 'Restore Clean Background (Preserve Original)'}
         </button>
 
         {layerSuccess && <div className="alert-box alert-success" style={{ fontSize: 11.5 }}>{layerSuccess}</div>}

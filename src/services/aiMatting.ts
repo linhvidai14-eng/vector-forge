@@ -253,9 +253,9 @@ export async function runAiSubjectMatting(
     decontaminateEdgeColors(subjectRgba, alphaOut, width, height);
   }
 
-  // Build generous dilated inpainting mask (expands outward +14px, plus extra +22px downward under feet
-  // so cast floor shadows and soft edges are 100% erased when reconstructing the background!)
-  const inpaintMask = buildDilatedInpaintMask(rawAlpha, subjectMask, width, height);
+  // Build generous dilated inpainting mask STRICTLY from the cleaned subjectMask
+  // (never from noisy unfiltered rawAlpha, so background text like "Happy Valentine's" is NEVER touched!)
+  const inpaintMask = buildDilatedInpaintMask(subjectMask, width, height);
   const maskOverlayDataUrl = buildMagentaOverlayDataUrl(sourceRgba, inpaintMask, width, height);
 
   options.onProgress?.(100, 'Hoàn tất tách chủ thể AI!');
@@ -274,7 +274,8 @@ export async function runAiSubjectMatting(
 }
 
 /**
- * Remove tiny disconnected alpha islands (like detached floor shadow blobs) that are < 0.15% of image area.
+ * Remove tiny disconnected alpha dust specks (< 0.004% of image area, e.g. 1-40px)
+ * WITHOUT deleting genuine small foreground details like apostrophes ('s), accents, or petals!
  */
 function pruneTinyMaskSpecks(
   alpha: Uint8Array,
@@ -285,7 +286,7 @@ function pruneTinyMaskSpecks(
   const n = width * height;
   const visited = new Uint8Array(n);
   const queue = new Int32Array(n);
-  const minKeep = Math.max(40, Math.floor(n * 0.0015));
+  const minKeep = Math.max(12, Math.min(45, Math.floor(n * 0.00004)));
 
   for (let i = 0; i < n; i++) {
     if (binMask[i] === 0 || visited[i]) continue;
@@ -447,10 +448,10 @@ function decontaminateEdgeColors(
 }
 
 /**
- * Dilate mask outward so background restoration erases the subject + edge halo + floor contact shadow cleanly.
+ * Dilate mask outward strictly from the CLEANED subjectMask so background restoration erases ONLY the
+ * extracted subject + edge halo + floor contact shadow (never touching unextracted background text/elements!).
  */
 function buildDilatedInpaintMask(
-  rawAlpha: Uint8Array,
   subjectMask: Uint8Array,
   width: number,
   height: number
@@ -460,18 +461,17 @@ function buildDilatedInpaintMask(
   let maxSubjY = 0;
 
   for (let i = 0; i < n; i++) {
-    // Include even soft shadow/fringe pixels (rawAlpha > 16) in the background-removal mask!
-    if (subjectMask[i] === 1 || rawAlpha[i] > 16) {
+    if (subjectMask[i] === 1) {
       seed[i] = 1;
       const y = (i / width) | 0;
       if (y > maxSubjY) maxSubjY = y;
     }
   }
 
-  // Fast separable 2-pass box dilation (horizontal then vertical) — O(W*H) even for large radius!
-  const radX = Math.max(8, Math.round(Math.min(width, height) * 0.018));
+  // Fast separable 2-pass box dilation — compact enough to preserve nearby red petals & horizon line!
+  const radX = Math.max(6, Math.round(Math.min(width, height) * 0.012));
   const radTop = radX;
-  const radBottom = Math.round(radX * 1.9); // Extra downward pad to catch contact shadow right under shoes!
+  const radBottom = Math.round(radX * 1.4);
 
   const horiz = new Uint8Array(n);
   for (let y = 0; y < height; y++) {
@@ -490,25 +490,10 @@ function buildDilatedInpaintMask(
     let count = 0;
     for (let y = 0; y < Math.min(height, radTop); y++) count += horiz[y * width + x];
     for (let y = 0; y < height; y++) {
-      // Extra downward reach near the bottom of the subject (under shoes)
       const rUp = y >= maxSubjY - radBottom ? radBottom : radTop;
       if (y + radTop < height) count += horiz[(y + radTop) * width + x];
       if (y - rUp - 1 >= 0) count -= horiz[(y - rUp - 1) * width + x];
       if (count > 0) out[y * width + x] = 1;
-    }
-  }
-
-  // Ensure exact bottom-edge shadow band directly beneath subject feet is cleanly included
-  if (maxSubjY > height * 0.65) {
-    const bandTop = Math.max(0, maxSubjY - 6);
-    const bandBot = Math.min(height - 1, maxSubjY + radBottom + 6);
-    for (let y = bandTop; y <= bandBot; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        if (horiz[Math.min(height - 1, maxSubjY - 4) * width + x]) {
-          out[row + x] = 1;
-        }
-      }
     }
   }
 
