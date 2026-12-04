@@ -77,6 +77,7 @@ export interface AiEnhanceConfig {
   provider: EnhanceProvider;
   preset: EnhancePreset;
   // Local Upscale 2x / 4x / 8x options
+  localEngine: 'realesrgan' | 'classic';
   localDenoise: number;
   localSharpen: number;
   localUpscaleFactor: 1 | 2 | 4 | 8;
@@ -139,9 +140,10 @@ export const ENHANCE_PRESET_PROMPTS: Record<
 export const DEFAULT_AI_ENHANCE_CONFIG: AiEnhanceConfig = {
   provider: 'local',
   preset: 'logo-clean',
-  localDenoise: 45,
+  localEngine: 'realesrgan',
+  localDenoise: 0,
   localSharpen: 55,
-  localUpscaleFactor: 2,
+  localUpscaleFactor: 4,
   localCleanColors: false,
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash-image',
