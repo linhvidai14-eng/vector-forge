@@ -29,4 +29,10 @@ await Promise.all([
 ]);
 
 fs.copyFileSync(path.join(root, 'index.html'), path.join(outDir, 'index.html'));
-console.log('✓ Built VectorForge cleanly to dist/ (app.js, app.css, worker.js, index.html)');
+for (const page of ['privacy.html', 'terms.html']) {
+  const srcPage = path.join(root, page);
+  if (fs.existsSync(srcPage)) {
+    fs.copyFileSync(srcPage, path.join(outDir, page));
+  }
+}
+console.log('✓ Built VectorForge cleanly to dist/ (app.js, app.css, worker.js, index.html, privacy.html, terms.html)');

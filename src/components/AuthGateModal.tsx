@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   DAILY_REFILL_FLOOR,
+  ENABLE_FACEBOOK_OAUTH,
   INITIAL_SIGNUP_TOKENS,
   ZALO_SUPPORT_GROUP_URL,
 } from '../config/supabaseConfig';
@@ -199,17 +200,19 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
             Đăng nhập / Đăng ký nhanh bằng Google
           </button>
 
-          <button
-            type="button"
-            className="vf-social-btn vf-social-facebook"
-            disabled={busy}
-            onClick={() => handleSocial('facebook')}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.413c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.97h-1.514c-1.491 0-1.956.93-1.956 1.886v2.265h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z" />
-            </svg>
-            Đăng nhập / Đăng ký nhanh bằng Facebook
-          </button>
+          {ENABLE_FACEBOOK_OAUTH && (
+            <button
+              type="button"
+              className="vf-social-btn vf-social-facebook"
+              disabled={busy}
+              onClick={() => handleSocial('facebook')}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.413c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.97h-1.514c-1.491 0-1.956.93-1.956 1.886v2.265h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z" />
+              </svg>
+              Đăng nhập / Đăng ký nhanh bằng Facebook
+            </button>
+          )}
         </div>
 
         <div className="vf-divider-line">hoặc dùng Email & Mật khẩu</div>
@@ -304,26 +307,36 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           </button>
         </form>
 
-        {/* Zalo Support Group Footer */}
-        <a
-          href={ZALO_SUPPORT_GROUP_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            fontSize: 11.5,
-            color: '#7dd3fc',
-            textDecoration: 'none',
-            paddingTop: 4,
-          }}
-        >
-          <MessageCircle size={13} />
-          <span>Nhóm Zalo hỗ trợ & hướng dẫn sử dụng</span>
-          <ExternalLink size={11} />
-        </a>
+        {/* Zalo Support Group + Privacy/Terms Footer */}
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, paddingTop: 4 }}>
+          <a
+            href={ZALO_SUPPORT_GROUP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              fontSize: 11.5,
+              color: '#7dd3fc',
+              textDecoration: 'none',
+            }}
+          >
+            <MessageCircle size={13} />
+            <span>Nhóm Zalo hỗ trợ & hướng dẫn sử dụng</span>
+            <ExternalLink size={11} />
+          </a>
+          <div style={{ fontSize: 10.5, color: '#64748b', display: 'flex', gap: 8 }}>
+            <a href="./privacy.html" target="_blank" rel="noopener noreferrer" style={{ color: '#94a3b8', textDecoration: 'none' }}>
+              Chính sách bảo mật
+            </a>
+            <span>•</span>
+            <a href="./terms.html" target="_blank" rel="noopener noreferrer" style={{ color: '#94a3b8', textDecoration: 'none' }}>
+              Điều khoản sử dụng
+            </a>
+          </div>
+        </div>
       </div>
     </div>
   );

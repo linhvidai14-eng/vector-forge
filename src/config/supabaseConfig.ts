@@ -17,6 +17,9 @@ export const SUPABASE_ANON_KEY =
 // Admin roles are enforced 100% server-side in Supabase PostgreSQL RLS (never exposed in client bundle!)
 export const ADMIN_EMAILS: readonly string[] = [];
 
+// Bật/tắt nút Facebook OAuth trên giao diện (đặt true sau khi gắn Facebook App ID trong Supabase)
+export const ENABLE_FACEBOOK_OAUTH = false;
+
 export const ZALO_SUPPORT_GROUP_URL = 'https://zalo.me/g/aumzs3jzsgdt6ty0vxri';
 
 export const INITIAL_SIGNUP_TOKENS = 1000;
