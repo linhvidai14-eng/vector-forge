@@ -70,6 +70,7 @@ export interface TraceOptions {
   bgSeeds: BgSeed[];
   // Designer-facing curve, text-protect & local smooth brush controls
   protectTextAndSharp: boolean; // Auto-detect text / rectilinear shapes to keep crisp & straight
+  geometricFit: boolean; // Dedicated Logo/Geometric engine: straight lines, sub-pixel sharp corners & true circles/arcs!
   roundness: number; // 0-100 global curve roundness
   simplifyLevel: number; // 0-100 global anchor reduction
   smoothBrushStrokes: BrushStroke[]; // Local brush strokes where extra rounding + anchor reduction applies
@@ -126,6 +127,7 @@ export const DEFAULT_TRACE_OPTIONS: TraceOptions = {
   bgTolerance: 18,
   bgSeeds: [],
   protectTextAndSharp: true,
+  geometricFit: false,
   roundness: 55,
   simplifyLevel: 45,
   smoothBrushStrokes: [],
@@ -217,6 +219,7 @@ export function resolveEffectiveOptions(opts: TraceOptions): TraceOptions {
 
   return {
     ...opts,
+    geometricFit: isArtwork ? true : opts.geometricFit,
     roundness: effectiveRoundness,
     simplifyLevel: effectiveSimplify,
     regionDeltaE: d.deltaE,

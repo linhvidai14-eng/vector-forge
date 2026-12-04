@@ -201,13 +201,17 @@ export function buildPlanarVectorResult(
       chainSimplify = Math.min(chainSimplify, 28);
     }
 
+    const useGeometric =
+      brushedHits === 0 && (opts.geometricFit || isProtectedTextOrSharp);
+
     const fitted = fitPolylineToSegments(
       pts,
       closed,
       chainSmooth,
       chainCornerDeg,
       chainErr,
-      chainSimplify
+      chainSimplify,
+      useGeometric
     );
 
     chains.push({
