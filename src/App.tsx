@@ -4,16 +4,21 @@ import {
   Camera,
   Check,
   Clipboard,
+  Coins,
   Copy,
   Download,
   Eraser,
+  ExternalLink,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   Layers,
   Loader2,
+  LogOut,
   Package,
   Paintbrush,
   Palette,
+  Shield,
   ShieldCheck,
   Sliders,
   Sparkles,
@@ -22,9 +27,16 @@ import {
   Undo2,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import { AiEnhancePanel } from './components/AiEnhancePanel';
-import { CanvasStage, type CanvasPickTool, type ViewMode } from './components/CanvasStage';
+import {
+  CanvasStage,
+  type CanvasCopyTarget,
+  type CanvasPickTool,
+  type FilmstripItem,
+  type ViewMode,
+} from './components/CanvasStage';
 import { LayersPanel, type BgRestoreProvider, type UiLayerItem } from './components/LayersPanel';
 import { PalettePanel } from './components/PalettePanel';
 import {
@@ -70,10 +82,34 @@ import {
   runNeuralBackgroundInpaint,
 } from './services/aiInpaint';
 import { runAiSubjectMatting, type MattingModelId } from './services/aiMatting';
+import { runNeuralRealEsrganUpscale } from './services/aiUpscale';
+import { runAiFaceRestoration, type FaceRestoreModelId } from './services/aiFaceRestore';
+import {
+  PhotoEditorStudio,
+  type PhotoEditorInitialImage,
+} from './photo-editor/PhotoEditorStudio';
+import {
+  loadStudioSession,
+  saveStudioSession,
+  subscribeStudioApply,
+} from './photo-editor/studioBridge';
+import { isAdminEmail, TOKEN_ACTIONS, type TokenActionCode } from './config/supabaseConfig';
+import {
+  consumeActionTokens,
+  getCurrentAccount,
+  isAccountUnlimited,
+  onAuthStateChanged,
+  signOutAccount,
+  type UserAccount,
+} from './services/authService';
+import { AuthGateModal } from './components/AuthGateModal';
+import { TokenLimitModal } from './components/TokenLimitModal';
+import { AdminDashboardModal } from './components/AdminDashboardModal';
 
 type SidebarTab = 'vectorize' | 'layers' | 'enhance' | 'batch' | 'export';
 type ExportFormat = 'svg' | 'ai' | 'eps' | 'pdf' | 'dxf';
-type QuickPresetId = 'cartoon' | 'photo' | 'text' | null;
+type BatchFormat = ExportFormat | 'png';
+type QuickPresetId = 'cartoon' | 'photo' | 'text' | 'ultra' | null;
 
 interface LoadedRaster {
   name: string;
@@ -83,14 +119,29 @@ interface LoadedRaster {
   height: number;
 }
 
+interface ImageHistorySnapshot {
+  originalRaster: LoadedRaster;
+  activeRaster: LoadedRaster;
+  isEnhanced: boolean;
+  upscaledPngUrl: string | null;
+  enhancedSize: { width: number; height: number };
+  label: string;
+}
+
 interface BatchItem {
   id: string;
   file: File;
+  thumbUrl: string;
   status: 'wait' | 'run' | 'done' | 'err';
   error?: string;
 }
 
-const MAX_TRACE_LONG_EDGE = 1600;
+const MAX_TRACE_LONG_EDGE = 2048;
+
+function isLikelyImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|avif|jfif|svg|ico|tiff?)$/i.test(file.name);
+}
 
 async function decodeImageSourceToRaster(
   src: string,
@@ -216,6 +267,10 @@ export default function App() {
   const [activeRaster, setActiveRaster] = useState<LoadedRaster | null>(null);
   const [isEnhanced, setIsEnhanced] = useState(false);
   const [upscaledPngUrl, setUpscaledPngUrl] = useState<string | null>(null);
+  const [enhancedSize, setEnhancedSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
 
   const [options, setOptions] = useState<TraceOptions>(DEFAULT_TRACE_OPTIONS);
   const [activePreset, setActivePreset] = useState<QuickPresetId>(null);
@@ -253,11 +308,94 @@ export default function App() {
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [enhanceError, setEnhanceError] = useState<string | null>(null);
   const [enhanceSuccess, setEnhanceSuccess] = useState<string | null>(null);
+  const [upscaleProgress, setUpscaleProgress] = useState(0);
+  const [upscaleStatus, setUpscaleStatus] = useState<string | null>(null);
 
   // Batch state
   const [batchQueue, setBatchQueue] = useState<BatchItem[]>([]);
-  const [batchFormat, setBatchFormat] = useState<ExportFormat>('svg');
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [batchFormat, setBatchFormat] = useState<BatchFormat>('svg');
   const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
+
+  // Image Undo/Redo history stack (for Upscale Promote -> Original & Photo Studio edits)
+  const [imageUndoStack, setImageUndoStack] = useState<ImageHistorySnapshot[]>([]);
+  const [imageRedoStack, setImageRedoStack] = useState<ImageHistorySnapshot[]>([]);
+
+  // Isolated Photo Studio state (opens in dedicated full-screen tab OR separate browser tab)
+  const [photoStudioOpen, setPhotoStudioOpen] = useState(false);
+  const [photoStudioSeed, setPhotoStudioSeed] = useState<PhotoEditorInitialImage | null>(null);
+
+  // Dedicated AI Face & Hair Restoration state (GFPGAN v1.4 / GPEN-BFR-256)
+  const [faceModel, setFaceModel] = useState<FaceRestoreModelId>('gfpgan-1.4');
+  const [faceStrength, setFaceStrength] = useState(88);
+  const [autoFaceAfterUpscale, setAutoFaceAfterUpscale] = useState(false);
+
+  // Auth, Token Economy & Admin Dashboard state
+  const [account, setAccount] = useState<UserAccount | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [tokenModalState, setTokenModalState] = useState<{
+    open: boolean;
+    shortage: { actionLabel: string; required: number; balance: number; banned?: boolean } | null;
+  }>({ open: false, shortage: null });
+
+  const refreshAccount = useCallback(async () => {
+    try {
+      const acc = await getCurrentAccount();
+      setAccount(acc);
+    } catch {
+      setAccount(null);
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshAccount();
+    return onAuthStateChanged((acc) => {
+      setAccount(acc);
+      setAuthReady(true);
+    });
+  }, [refreshAccount]);
+
+  /** Atomic server/sandbox token gate — returns true if allowed, opens Zalo upgrade modal if out of tokens */
+  const chargeTokens = useCallback(
+    async (actionCode: TokenActionCode, costOverride?: number): Promise<boolean> => {
+      if (!account) return false;
+      try {
+        const res = await consumeActionTokens(actionCode, costOverride);
+        if (!res.ok) {
+          setTokenModalState({
+            open: true,
+            shortage: {
+              actionLabel: res.actionLabel || TOKEN_ACTIONS[actionCode].labelVi,
+              required: res.required ?? TOKEN_ACTIONS[actionCode].cost,
+              balance: res.balance,
+              banned: res.reason === 'BANNED',
+            },
+          });
+          setAccount((prev) => (prev ? { ...prev, tokens: res.balance } : prev));
+          return false;
+        }
+        setAccount((prev) =>
+          prev
+            ? {
+                ...prev,
+                tokens: res.balance,
+                totalActions: prev.totalActions + 1,
+                totalTokensSpent: prev.totalTokensSpent + (res.cost || 0),
+              }
+            : prev
+        );
+        return true;
+      } catch (err) {
+        console.error('Token charge error:', err);
+        return false;
+      }
+    },
+    [account]
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const batchInputRef = useRef<HTMLInputElement | null>(null);
@@ -285,7 +423,8 @@ export default function App() {
       .catch((err) => setEnhanceError(err instanceof Error ? err.message : String(err)));
   }, []);
 
-  const loadFromFile = useCallback(async (file: File) => {
+  const loadFromFile = useCallback(async (file: File, batchId?: string | null) => {
+    setFileLoadError(null);
     const reader = new FileReader();
     reader.onload = async () => {
       try {
@@ -294,10 +433,17 @@ export default function App() {
         setActiveRaster(raster);
         setIsEnhanced(false);
         setUpscaledPngUrl(null);
+        setEnhancedSize({ width: 0, height: 0 });
+        setImageUndoStack([]);
+        setImageRedoStack([]);
         setEnhanceError(null);
         setEnhanceSuccess(null);
         setLayers([]);
+        setLastMaskOverlayUrl(null);
+        setLastInpaintMask(null);
         setLayerError(null);
+        setLayerSuccess(null);
+        if (batchId !== undefined) setActiveBatchId(batchId);
         setOptions((prev) => ({
           ...prev,
           bgSeeds: [],
@@ -307,29 +453,78 @@ export default function App() {
         setViewMode('dual');
       } catch (err) {
         console.error(err);
+        setFileLoadError(`Không thể mở ảnh "${file.name}" — định dạng không được trình duyệt hỗ trợ hoặc file lỗi.`);
       }
+    };
+    reader.onerror = () => {
+      setFileLoadError(`Lỗi đọc file "${file.name}".`);
     };
     reader.readAsDataURL(file);
   }, []);
 
-  const handleFilesDropped = useCallback(
-    (files: FileList | File[]) => {
-      const list = Array.from(files).filter((f) => f.type.startsWith('image/'));
-      if (list.length === 0) return;
-      if (list.length > 1) {
-        setBatchQueue((prev) => [
-          ...prev,
-          ...list.map((file) => ({
-            id: `${file.name}-${Date.now()}-${Math.random()}`,
-            file,
-            status: 'wait' as const,
-          })),
-        ]);
-        setTab('batch');
+  const appendBatchFiles = useCallback(
+    (files: FileList | File[], autoSwitchToBatchTab: boolean) => {
+      const list = Array.from(files).filter(isLikelyImageFile);
+      if (list.length === 0) {
+        setFileLoadError('Không tìm thấy file ảnh hợp lệ (hỗ trợ PNG, JPG, WEBP, GIF, BMP, AVIF, SVG).');
+        return;
       }
-      loadFromFile(list[0]);
+      setFileLoadError(null);
+
+      if (list.length === 1 && !autoSwitchToBatchTab) {
+        loadFromFile(list[0], null);
+        return;
+      }
+
+      const newItems: BatchItem[] = list.map((file) => ({
+        id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        thumbUrl: URL.createObjectURL(file),
+        status: 'wait' as const,
+      }));
+
+      setBatchQueue((prev) => [...prev, ...newItems]);
+      if (autoSwitchToBatchTab) setTab('batch');
+      loadFromFile(newItems[0].file, newItems[0].id);
     },
     [loadFromFile]
+  );
+
+  const handleFilesDropped = useCallback(
+    (files: FileList | File[]) => {
+      const list = Array.from(files).filter(isLikelyImageFile);
+      if (list.length === 0) {
+        setFileLoadError('Không tìm thấy file ảnh hợp lệ (hỗ trợ PNG, JPG, WEBP, GIF, BMP, AVIF, SVG).');
+        return;
+      }
+      if (list.length > 1) {
+        appendBatchFiles(list, true);
+      } else {
+        loadFromFile(list[0], null);
+      }
+    },
+    [appendBatchFiles, loadFromFile]
+  );
+
+  const handleSelectBatchItem = useCallback(
+    (id: string) => {
+      const item = batchQueue.find((x) => x.id === id);
+      if (!item) return;
+      loadFromFile(item.file, item.id);
+    },
+    [batchQueue, loadFromFile]
+  );
+
+  const handleRemoveBatchItem = useCallback(
+    (id: string) => {
+      setBatchQueue((prev) => {
+        const target = prev.find((x) => x.id === id);
+        if (target?.thumbUrl) URL.revokeObjectURL(target.thumbUrl);
+        return prev.filter((x) => x.id !== id);
+      });
+      setActiveBatchId((cur) => (cur === id ? null : cur));
+    },
+    []
   );
 
   // Global Ctrl+V clipboard paste + B/V/S/D/P/Esc shortcuts
@@ -403,7 +598,9 @@ export default function App() {
       ...prev,
       mode: 'basic',
       artworkType: 'artwork',
+      detail: 'high',
       colorMode: 'custom',
+      geometricFit: true,
       removeBackground: true,
       bgSeeds: [],
       customPalette: [],
@@ -480,6 +677,8 @@ export default function App() {
     setMattingProgress(0);
     setIsEnhanced(false);
     setUpscaledPngUrl(null);
+    setEnhancedSize({ width: 0, height: 0 });
+    setActiveBatchId(null);
     setPickTool('none');
     setEnhanceError(null);
     setEnhanceSuccess(null);
@@ -487,8 +686,11 @@ export default function App() {
     setOptions((prev) => ({ ...prev, bgSeeds: [], customPalette: [], smoothBrushStrokes: [] }));
   };
 
-  // --- 3 One-Click Quick Presets ---
-  const applyQuickPreset = (preset: 'cartoon' | 'photo' | 'text') => {
+  // --- 4 One-Click Quick Presets ---
+  const applyQuickPreset = async (preset: 'cartoon' | 'photo' | 'text' | 'ultra') => {
+    if (activeRaster) {
+      if (!(await chargeTokens('vector_trace'))) return;
+    }
     setActivePreset(preset);
     const pickPal = (count: number) =>
       suggestedPalettes.find((p) => p.count === count)?.colors ?? options.customPalette;
@@ -502,6 +704,7 @@ export default function App() {
         colorMode: 'custom',
         customPalette: pickPal(32),
         protectTextAndSharp: true,
+        geometricFit: false,
         roundness: 68,
         simplifyLevel: 54,
         preDenoise: 42,
@@ -515,6 +718,7 @@ export default function App() {
         colorMode: 'custom',
         customPalette: pickPal(64),
         protectTextAndSharp: false,
+        geometricFit: false,
         roundness: 74,
         simplifyLevel: 66,
         preDenoise: 48,
@@ -528,10 +732,32 @@ export default function App() {
         colorMode: 'custom',
         customPalette: pickPal(16),
         protectTextAndSharp: true,
+        geometricFit: true,
         roundness: 44,
         simplifyLevel: 38,
         defringeStrength: 2,
         preDenoise: 14,
+      }));
+    } else if (preset === 'ultra') {
+      // Max Fidelity: Unlimited original colors, full pixel precision, minimal simplification!
+      setOptions((prev) => ({
+        ...prev,
+        mode: 'advanced',
+        artworkType: 'illustration',
+        detail: 'high',
+        colorMode: 'unlimited',
+        protectTextAndSharp: true,
+        geometricFit: false,
+        roundness: 25,
+        simplifyLevel: 12,
+        regionDeltaE: 4.0,
+        minRegionArea: 2,
+        smoothIterations: 2,
+        cornerAngleDeg: 108,
+        curveError: 0.45,
+        defringeStrength: 1,
+        preDenoise: 0,
+        precision: 2,
       }));
     }
   };
@@ -592,6 +818,7 @@ export default function App() {
   // --- Studio AI Subject Matting (BRIA RMBG-1.4 / MODNet ONNX WebGPU) & AI Background Restoration ---
   const handleRunAiSubjectMatting = async () => {
     if (!activeRaster) return;
+    if (!(await chargeTokens('ai_matting'))) return;
     setIsDecomposing(true);
     setLayerError(null);
     setLayerSuccess(null);
@@ -661,6 +888,7 @@ export default function App() {
 
   const handleRestoreBackgroundAi = async () => {
     if (!activeRaster) return;
+    if (!(await chargeTokens('ai_bg_restore'))) return;
     setIsRestoringBg(true);
     setLayerError(null);
     setLayerSuccess(null);
@@ -798,6 +1026,7 @@ export default function App() {
   // --- Magic Layers Actions ---
   const handleAutoDecomposeLocal = async () => {
     if (!activeRaster) return;
+    if (!(await chargeTokens('layer_decompose'))) return;
     setIsDecomposing(true);
     setLayerError(null);
     try {
@@ -828,6 +1057,7 @@ export default function App() {
 
   const handleAutoDecomposeQwen = async () => {
     if (!activeRaster) return;
+    if (!(await chargeTokens('layer_decompose'))) return;
     setIsDecomposing(true);
     setLayerError(null);
     try {
@@ -998,29 +1228,99 @@ export default function App() {
   // --- Run Pre-Enhance (Local 2x-8x / Gemini / OpenRouter / OpenAI / Real-ESRGAN) ---
   const handleRunEnhance = async () => {
     if (!originalRaster) return;
+    let actionCode: TokenActionCode = 'upscale_cloud_ai';
+    if (enhanceConfig.provider === 'local') {
+      const useRealEsrgan = (enhanceConfig.localEngine || 'realesrgan') === 'realesrgan';
+      if (!useRealEsrgan) {
+        actionCode = 'upscale_classic';
+      } else if (enhanceConfig.localUpscaleFactor >= 8) {
+        actionCode = 'upscale_esrgan_8x';
+      } else if (enhanceConfig.localUpscaleFactor >= 4) {
+        actionCode = 'upscale_esrgan_4x';
+      } else {
+        actionCode = 'upscale_esrgan_2x';
+      }
+    }
+    if (!(await chargeTokens(actionCode))) return;
     setIsEnhancing(true);
     setEnhanceError(null);
     setEnhanceSuccess(null);
 
     try {
       if (enhanceConfig.provider === 'local') {
-        const res = await enhanceLocal(originalRaster.rgba, originalRaster.width, originalRaster.height, {
-          denoiseStrength: enhanceConfig.localDenoise,
-          sharpenAmount: enhanceConfig.localSharpen,
-          upscaleFactor: enhanceConfig.localUpscaleFactor,
-          cleanColors: enhanceConfig.localCleanColors,
-        });
-        const fullPngUrl = rgbaToDataUrl(res.rgba, res.width, res.height);
-        setUpscaledPngUrl(fullPngUrl);
+        const useRealEsrgan = (enhanceConfig.localEngine || 'realesrgan') === 'realesrgan';
+        let res: {
+          rgba: Uint8ClampedArray;
+          width: number;
+          height: number;
+          actualScale: number;
+          label?: string;
+        };
 
-        // Keep vectorization snappy (<= 1600px) while letting user download full up-to-4096px upscaled PNG!
+        if (useRealEsrgan) {
+          setUpscaleProgress(4);
+          setUpscaleStatus('Đang khởi động mạng Neural Real-ESRGAN x4plus...');
+          const aiRes = await runNeuralRealEsrganUpscale(
+            originalRaster.rgba,
+            originalRaster.width,
+            originalRaster.height,
+            enhanceConfig.localUpscaleFactor,
+            (pct, msg) => {
+              setUpscaleProgress(pct);
+              setUpscaleStatus(msg);
+            }
+          );
+          res = {
+            rgba: aiRes.rgba,
+            width: aiRes.width,
+            height: aiRes.height,
+            actualScale: aiRes.actualScale,
+            label: `${aiRes.modelName} (${aiRes.device.toUpperCase()}, ${(aiRes.durationMs / 1000).toFixed(1)}s)`,
+          };
+          setUpscaleStatus(null);
+        } else {
+          res = await enhanceLocal(originalRaster.rgba, originalRaster.width, originalRaster.height, {
+            denoiseStrength: enhanceConfig.localDenoise,
+            sharpenAmount: enhanceConfig.localSharpen,
+            upscaleFactor: enhanceConfig.localUpscaleFactor,
+            cleanColors: enhanceConfig.localCleanColors,
+          });
+        }
+
+        let finalRgba: Uint8ClampedArray = res.rgba;
+        let faceSuffix = '';
+        if (autoFaceAfterUpscale) {
+          try {
+            setUpscaleStatus('Đang tự động tìm & làm rõ nét khuôn mặt + tóc (GFPGAN / GPEN)...');
+            const faceRes = await runAiFaceRestoration(res.rgba, res.width, res.height, {
+              model: faceModel,
+              strength: faceStrength / 100,
+              hairEyeClarity: 0.28,
+              onProgress: (pct, msg) => {
+                setUpscaleProgress(pct);
+                setUpscaleStatus(msg);
+              },
+            });
+            finalRgba = faceRes.rgba;
+            faceSuffix = ` + làm nét ${faceRes.facesRestored} khuôn mặt (${faceRes.modelName})`;
+          } catch {
+            // No face found — cleanly keep the upscaled result
+          }
+          setUpscaleStatus(null);
+        }
+
+        const fullPngUrl = rgbaToDataUrl(finalRgba, res.width, res.height);
+        setUpscaledPngUrl(fullPngUrl);
+        setEnhancedSize({ width: res.width, height: res.height });
+
+        // Keep vectorization snappy (<= 2048px) while letting user download full up-to-4096px upscaled PNG!
         const traceRaster =
           Math.max(res.width, res.height) > MAX_TRACE_LONG_EDGE
             ? await decodeImageSourceToRaster(fullPngUrl, originalRaster.name, MAX_TRACE_LONG_EDGE)
             : {
                 name: originalRaster.name,
                 dataUrl: fullPngUrl,
-                rgba: res.rgba,
+                rgba: finalRgba,
                 width: res.width,
                 height: res.height,
               };
@@ -1029,8 +1329,8 @@ export default function App() {
         setIsEnhanced(true);
         setEnhanceSuccess(
           lang === 'vi'
-            ? `Đã nâng nét ${res.actualScale}× (${res.width}×${res.height} px) và tự động vector hóa lại!`
-            : `Upscaled ${res.actualScale}× (${res.width}×${res.height} px) and re-vectorized!`
+            ? `Đã nâng nét ${res.actualScale}× (${res.width}×${res.height} px)${res.label ? ` bằng ${res.label}` : ''}${faceSuffix} — chuột phải vào ảnh sau làm nét để "Thay thế ảnh gốc" hoặc so sánh trực tiếp!`
+            : `Upscaled ${res.actualScale}× (${res.width}×${res.height} px)${res.label ? ` via ${res.label}` : ''}${faceSuffix} — compare Before vs After on canvas!`
         );
       } else {
         let outUrl: string;
@@ -1053,24 +1353,31 @@ export default function App() {
           outUrl = await enhanceWithCustomEndpoint(originalRaster.dataUrl, enhanceConfig);
         }
         setUpscaledPngUrl(outUrl);
-        const enhancedRaster = await decodeImageSourceToRaster(outUrl, originalRaster.name, MAX_TRACE_LONG_EDGE);
+        const enhancedFull = await decodeImageSourceToRaster(outUrl, originalRaster.name, 0);
+        setEnhancedSize({ width: enhancedFull.width, height: enhancedFull.height });
+        const enhancedRaster =
+          Math.max(enhancedFull.width, enhancedFull.height) > MAX_TRACE_LONG_EDGE
+            ? await decodeImageSourceToRaster(outUrl, originalRaster.name, MAX_TRACE_LONG_EDGE)
+            : enhancedFull;
         setActiveRaster(enhancedRaster);
         setIsEnhanced(true);
         setEnhanceSuccess(
           lang === 'vi'
-            ? `AI đã nâng nét thành công (${enhancedRaster.width}×${enhancedRaster.height} px) và vector hóa lại!`
-            : `AI enhanced (${enhancedRaster.width}×${enhancedRaster.height} px) and re-vectorized!`
+            ? `AI đã nâng nét thành công (${enhancedFull.width}×${enhancedFull.height} px) — so sánh trực tiếp Ảnh gốc & Sau làm nét trên khung ảnh!`
+            : `AI enhanced (${enhancedFull.width}×${enhancedFull.height} px) — compare Before vs After on canvas!`
         );
       }
       setViewMode('dual');
     } catch (err) {
       setEnhanceError(err instanceof Error ? err.message : String(err));
+      setUpscaleStatus(null);
     } finally {
       setIsEnhancing(false);
     }
   };
 
   const handleGenerateNewImage = async (prompt: string) => {
+    if (!(await chargeTokens('ai_generate_image'))) return;
     setIsEnhancing(true);
     setEnhanceError(null);
     setEnhanceSuccess(null);
@@ -1090,6 +1397,7 @@ export default function App() {
       );
     } catch (err) {
       setEnhanceError(err instanceof Error ? err.message : String(err));
+      setUpscaleStatus(null);
     } finally {
       setIsEnhancing(false);
     }
@@ -1100,9 +1408,385 @@ export default function App() {
     setActiveRaster(originalRaster);
     setIsEnhanced(false);
     setUpscaledPngUrl(null);
+    setEnhancedSize({ width: 0, height: 0 });
     setEnhanceSuccess(null);
     setEnhanceError(null);
   };
+
+  /** Dedicated AI Face & Hair Restoration (runs on current upscaled image if available, else original) */
+  const handleRunFaceRestore = async () => {
+    if (!originalRaster) return;
+    if (!(await chargeTokens('face_restore'))) return;
+    setIsEnhancing(true);
+    setEnhanceError(null);
+    setEnhanceSuccess(null);
+    setUpscaleProgress(4);
+    setUpscaleStatus('Đang quét tìm khuôn mặt & khởi chạy AI làm nét mặt/tóc...');
+
+    try {
+      const targetRaster =
+        isEnhanced && upscaledPngUrl
+          ? await decodeImageSourceToRaster(upscaledPngUrl, originalRaster.name, 0)
+          : originalRaster;
+
+      const faceRes = await runAiFaceRestoration(
+        targetRaster.rgba,
+        targetRaster.width,
+        targetRaster.height,
+        {
+          model: faceModel,
+          strength: faceStrength / 100,
+          hairEyeClarity: 0.28,
+          onProgress: (pct, msg) => {
+            setUpscaleProgress(pct);
+            setUpscaleStatus(msg);
+          },
+        }
+      );
+
+      const outPngUrl = rgbaToDataUrl(faceRes.rgba, faceRes.width, faceRes.height);
+      setUpscaledPngUrl(outPngUrl);
+      setEnhancedSize({ width: faceRes.width, height: faceRes.height });
+
+      const traceRaster =
+        Math.max(faceRes.width, faceRes.height) > MAX_TRACE_LONG_EDGE
+          ? await decodeImageSourceToRaster(outPngUrl, originalRaster.name, MAX_TRACE_LONG_EDGE)
+          : {
+              name: originalRaster.name,
+              dataUrl: outPngUrl,
+              rgba: faceRes.rgba,
+              width: faceRes.width,
+              height: faceRes.height,
+            };
+
+      setActiveRaster(traceRaster);
+      setIsEnhanced(true);
+      setViewMode('dual');
+      setUpscaleStatus(null);
+      setEnhanceSuccess(
+        lang === 'vi'
+          ? `Đã làm rõ nét ${faceRes.facesRestored} khuôn mặt & chi tiết tóc bằng ${faceRes.modelName} (${faceRes.device.toUpperCase()}, ${(faceRes.durationMs / 1000).toFixed(1)}s) — giữ nguyên 100% nền gốc! Chuột phải ảnh để "Thay thế ảnh gốc".`
+          : `Restored ${faceRes.facesRestored} face(s) & hair via ${faceRes.modelName} (${faceRes.device.toUpperCase()}, ${(faceRes.durationMs / 1000).toFixed(1)}s)!`
+      );
+    } catch (err) {
+      setEnhanceError(err instanceof Error ? err.message : String(err));
+      setUpscaleStatus(null);
+    } finally {
+      setIsEnhancing(false);
+    }
+  };
+
+  /** Snapshot current image state onto Undo stack before mutating originalRaster */
+  const pushCurrentImageSnapshot = useCallback(
+    (label: string) => {
+      if (!originalRaster || !activeRaster) return;
+      const snap: ImageHistorySnapshot = {
+        originalRaster,
+        activeRaster,
+        isEnhanced,
+        upscaledPngUrl,
+        enhancedSize,
+        label,
+      };
+      setImageUndoStack((prev) => [...prev.slice(-14), snap]);
+      setImageRedoStack([]);
+    },
+    [originalRaster, activeRaster, isEnhanced, upscaledPngUrl, enhancedSize]
+  );
+
+  /** Promote the Upscaled/Enhanced image to become the new Original source image (undoable!) */
+  const handlePromoteEnhancedToOriginal = async () => {
+    if (!originalRaster || !upscaledPngUrl) return;
+    setIsEnhancing(true);
+    setEnhanceError(null);
+    try {
+      pushCurrentImageSnapshot(
+        `Ảnh gốc ${originalRaster.width}×${originalRaster.height} (trước khi đặt bản Upscale)`
+      );
+      const promotedFull = await decodeImageSourceToRaster(upscaledPngUrl, originalRaster.name, 0);
+      const promotedTrace =
+        Math.max(promotedFull.width, promotedFull.height) > MAX_TRACE_LONG_EDGE
+          ? await decodeImageSourceToRaster(upscaledPngUrl, originalRaster.name, MAX_TRACE_LONG_EDGE)
+          : promotedFull;
+
+      setOriginalRaster(promotedFull);
+      setActiveRaster(promotedTrace);
+      setIsEnhanced(false);
+      setUpscaledPngUrl(null);
+      setEnhancedSize({ width: 0, height: 0 });
+      setLayers([]);
+      setLastMaskOverlayUrl(null);
+      setLastInpaintMask(null);
+      setEnhanceSuccess(
+        lang === 'vi'
+          ? `Đã chuyển ảnh sau Upscale (${promotedFull.width}×${promotedFull.height} px) thành Ảnh gốc mới! Bấm "Hoàn tác" bất cứ lúc nào để quay lại ảnh cũ.`
+          : `Promoted upscaled image (${promotedFull.width}×${promotedFull.height} px) to New Original! Click Undo anytime to revert.`
+      );
+    } catch (err) {
+      setEnhanceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsEnhancing(false);
+    }
+  };
+
+  /** Undo last original-image replacement (Upscale promotion or Photo Studio commit) */
+  const handleUndoImage = useCallback(() => {
+    if (imageUndoStack.length === 0 || !originalRaster || !activeRaster) return;
+    const prev = imageUndoStack[imageUndoStack.length - 1];
+    const currentSnap: ImageHistorySnapshot = {
+      originalRaster,
+      activeRaster,
+      isEnhanced,
+      upscaledPngUrl,
+      enhancedSize,
+      label: `Ảnh ${originalRaster.width}×${originalRaster.height}`,
+    };
+    setImageRedoStack((r) => [...r.slice(-14), currentSnap]);
+    setImageUndoStack((u) => u.slice(0, -1));
+    setOriginalRaster(prev.originalRaster);
+    setActiveRaster(prev.activeRaster);
+    setIsEnhanced(prev.isEnhanced);
+    setUpscaledPngUrl(prev.upscaledPngUrl);
+    setEnhancedSize(prev.enhancedSize);
+    setLayers([]);
+    setLastMaskOverlayUrl(null);
+    setLastInpaintMask(null);
+    setEnhanceSuccess(
+      lang === 'vi'
+        ? `Đã hoàn tác về: ${prev.label}`
+        : `Reverted to: ${prev.label}`
+    );
+  }, [imageUndoStack, originalRaster, activeRaster, isEnhanced, upscaledPngUrl, enhancedSize, lang]);
+
+  /** Redo undone original-image replacement */
+  const handleRedoImage = useCallback(() => {
+    if (imageRedoStack.length === 0 || !originalRaster || !activeRaster) return;
+    const next = imageRedoStack[imageRedoStack.length - 1];
+    const currentSnap: ImageHistorySnapshot = {
+      originalRaster,
+      activeRaster,
+      isEnhanced,
+      upscaledPngUrl,
+      enhancedSize,
+      label: `Ảnh ${originalRaster.width}×${originalRaster.height}`,
+    };
+    setImageUndoStack((u) => [...u.slice(-14), currentSnap]);
+    setImageRedoStack((r) => r.slice(0, -1));
+    setOriginalRaster(next.originalRaster);
+    setActiveRaster(next.activeRaster);
+    setIsEnhanced(next.isEnhanced);
+    setUpscaledPngUrl(next.upscaledPngUrl);
+    setEnhancedSize(next.enhancedSize);
+    setLayers([]);
+    setLastMaskOverlayUrl(null);
+    setLastInpaintMask(null);
+    setEnhanceSuccess(
+      lang === 'vi'
+        ? `Đã làm lại: ${next.label}`
+        : `Redid: ${next.label}`
+    );
+  }, [imageRedoStack, originalRaster, activeRaster, isEnhanced, upscaledPngUrl, enhancedSize, lang]);
+
+  /** Apply an edited image from Photo Studio (inline or separate browser tab) back into VectorForge */
+  const handleApplyFromPhotoStudio = useCallback(
+    async (res: { name: string; dataUrl: string; width: number; height: number }) => {
+      try {
+        if (originalRaster && activeRaster) {
+          pushCurrentImageSnapshot(
+            `Ảnh gốc ${originalRaster.width}×${originalRaster.height} (trước khi chỉnh Photo Studio)`
+          );
+        }
+        const fullRaster = await decodeImageSourceToRaster(res.dataUrl, res.name, 0);
+        const traceRaster =
+          Math.max(fullRaster.width, fullRaster.height) > MAX_TRACE_LONG_EDGE
+            ? await decodeImageSourceToRaster(res.dataUrl, res.name, MAX_TRACE_LONG_EDGE)
+            : fullRaster;
+        setOriginalRaster(fullRaster);
+        setActiveRaster(traceRaster);
+        setIsEnhanced(false);
+        setUpscaledPngUrl(null);
+        setEnhancedSize({ width: 0, height: 0 });
+        setLayers([]);
+        setLastMaskOverlayUrl(null);
+        setLastInpaintMask(null);
+        setPhotoStudioOpen(false);
+        setEnhanceSuccess(
+          lang === 'vi'
+            ? `Đã nhận ảnh từ Photo Studio (${fullRaster.width}×${fullRaster.height} px) làm ảnh gốc mới! (Bấm Hoàn tác để quay lại ảnh cũ)`
+            : `Applied Photo Studio edit (${fullRaster.width}×${fullRaster.height} px) as source image!`
+        );
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [originalRaster, activeRaster, pushCurrentImageSnapshot, lang]
+  );
+
+  // Listen for live BroadcastChannel results sent back from a separate Photo Studio browser tab!
+  useEffect(() => {
+    return subscribeStudioApply(async (msg) => {
+      try {
+        const payload = await loadStudioSession(msg.sessionId);
+        if (payload) {
+          await handleApplyFromPhotoStudio({
+            name: payload.name,
+            dataUrl: payload.dataUrl,
+            width: payload.width,
+            height: payload.height,
+          });
+        }
+      } catch (err) {
+        console.error('Failed to sync from Photo Studio tab:', err);
+      }
+    });
+  }, [handleApplyFromPhotoStudio]);
+
+  /** Open Photo Studio in-app dedicated workspace OR pop out to a real separate browser tab */
+  const getCurrentPhotoSeed = useCallback((): PhotoEditorInitialImage | null => {
+    if (isEnhanced && upscaledPngUrl && originalRaster) {
+      return {
+        name: originalRaster.name,
+        dataUrl: upscaledPngUrl,
+        width: enhancedSize.width || activeRaster?.width,
+        height: enhancedSize.height || activeRaster?.height,
+      };
+    }
+    if (originalRaster) {
+      return {
+        name: originalRaster.name,
+        dataUrl: originalRaster.dataUrl,
+        width: originalRaster.width,
+        height: originalRaster.height,
+      };
+    }
+    return null;
+  }, [isEnhanced, upscaledPngUrl, originalRaster, enhancedSize, activeRaster]);
+
+  const handleOpenPhotoStudioInline = () => {
+    setPhotoStudioSeed(getCurrentPhotoSeed());
+    setPhotoStudioOpen(true);
+  };
+
+  const handlePopOutPhotoStudioTab = async (overrideSeed?: {
+    name: string;
+    dataUrl: string;
+    width: number;
+    height: number;
+  }) => {
+    const seed = overrideSeed || getCurrentPhotoSeed();
+    const sid = `vf-${Date.now()}`;
+    if (seed) {
+      await saveStudioSession({
+        id: sid,
+        name: seed.name,
+        dataUrl: seed.dataUrl,
+        width: seed.width || 0,
+        height: seed.height || 0,
+        updatedAt: Date.now(),
+      });
+    }
+    const url = `${window.location.origin}${window.location.pathname}?studio=photo${seed ? `&session=${encodeURIComponent(sid)}` : ''}`;
+    const win = window.open(url, '_blank', 'noopener');
+    if (!win) {
+      // Popup blocked fallback: open dedicated full-screen Photo Studio inside current window
+      setPhotoStudioSeed(seed);
+      setPhotoStudioOpen(true);
+    } else {
+      setPhotoStudioOpen(false);
+    }
+  };
+
+  /** Convert any canvas target ('original' | 'enhanced' | 'vector' | 'layers') into a crisp PNG Blob */
+  const resolveTargetPngBlob = useCallback(
+    async (target: CanvasCopyTarget): Promise<Blob> => {
+      if (target === 'original') {
+        const src = originalRaster?.dataUrl || activeRaster?.dataUrl;
+        if (!src) throw new Error('Chưa có ảnh gốc.');
+        return (await fetch(src)).blob();
+      }
+      if (target === 'enhanced') {
+        const src = upscaledPngUrl || activeRaster?.dataUrl;
+        if (!src) throw new Error('Chưa có ảnh đã làm nét.');
+        return (await fetch(src)).blob();
+      }
+      if (target === 'layers' && layers.length > 0 && activeRaster) {
+        const canvas = document.createElement('canvas');
+        canvas.width = activeRaster.width;
+        canvas.height = activeRaster.height;
+        const ctx = canvas.getContext('2d')!;
+        const visible = [...layers].reverse().filter((l) => l.visible);
+        for (const l of visible) {
+          const img = new Image();
+          await new Promise<void>((res, rej) => {
+            img.onload = () => res();
+            img.onerror = () => rej(new Error('Lỗi dựng ảnh Layer.'));
+            img.src = l.dataUrl;
+          });
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        }
+        return await new Promise<Blob>((res, rej) =>
+          canvas.toBlob((b) => (b ? res(b) : rej(new Error('Không tạo được PNG.'))), 'image/png')
+        );
+      }
+      // target === 'vector': rasterize preview SVG at full crisp resolution to PNG!
+      if (!vectorResult || !previewSvgString) throw new Error('Chưa có kết quả Vector.');
+      const svgBlob = new Blob([previewSvgString], { type: 'image/svg+xml;charset=utf-8' });
+      const svgUrl = URL.createObjectURL(svgBlob);
+      try {
+        const img = new Image();
+        await new Promise<void>((res, rej) => {
+          img.onload = () => res();
+          img.onerror = () => rej(new Error('Không dựng được ảnh PNG từ SVG.'));
+          img.src = svgUrl;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = vectorResult.width;
+        canvas.height = vectorResult.height;
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return await new Promise<Blob>((res, rej) =>
+          canvas.toBlob((b) => (b ? res(b) : rej(new Error('Không xuất được PNG.'))), 'image/png')
+        );
+      } finally {
+        URL.revokeObjectURL(svgUrl);
+      }
+    },
+    [originalRaster, activeRaster, upscaledPngUrl, layers, vectorResult, previewSvgString]
+  );
+
+  const handleCopyImagePng = useCallback(
+    async (target: CanvasCopyTarget) => {
+      const blob = await resolveTargetPngBlob(target);
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      } catch {
+        throw new Error('Trình duyệt chặn Clipboard ảnh — hãy dùng nút Tải PNG ngay bên dưới.');
+      }
+    },
+    [resolveTargetPngBlob]
+  );
+
+  // Multi-format Export Helpers
+  const baseFileName = useMemo(() => {
+    const raw = activeRaster?.name || 'vectorforge-output';
+    return raw.replace(/\.[^.]+$/, '');
+  }, [activeRaster]);
+
+  const handleDownloadImagePng = useCallback(
+    async (target: CanvasCopyTarget) => {
+      const blob = await resolveTargetPngBlob(target);
+      const suffix =
+        target === 'original'
+          ? 'original'
+          : target === 'enhanced'
+          ? 'upscaled'
+          : target === 'layers'
+          ? 'layers'
+          : 'vector';
+      downloadBlob(blob, `${baseFileName}-${suffix}.png`);
+    },
+    [resolveTargetPngBlob, baseFileName]
+  );
 
   const handleDownloadUpscaledPng = async () => {
     if (!upscaledPngUrl) return;
@@ -1111,14 +1795,9 @@ export default function App() {
     downloadBlob(blob, `${baseFileName}-enhanced.png`);
   };
 
-  // Multi-format Export Helpers
-  const baseFileName = useMemo(() => {
-    const raw = activeRaster?.name || 'vectorforge-output';
-    return raw.replace(/\.[^.]+$/, '');
-  }, [activeRaster]);
-
-  const handleExport = (format: ExportFormat) => {
+  const handleExport = async (format: ExportFormat) => {
     if (!vectorResult) return;
+    if (!(await chargeTokens('vector_export'))) return;
     if (format === 'svg') {
       downloadBlob(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }), `${baseFileName}.svg`);
     } else if (format === 'ai') {
@@ -1138,6 +1817,7 @@ export default function App() {
 
   const handleCopySvg = async () => {
     if (!svgString) return;
+    if (!(await chargeTokens('vector_export'))) return;
     try {
       await navigator.clipboard.writeText(svgString);
       setCopiedFeedback(true);
@@ -1150,6 +1830,7 @@ export default function App() {
   // Batch Processing Runner -> ZIP download
   const handleRunBatch = async () => {
     if (batchQueue.length === 0 || isBatchRunning) return;
+    if (!(await chargeTokens('batch_item', batchQueue.length * TOKEN_ACTIONS.batch_item.cost))) return;
     setIsBatchRunning(true);
     const zip = new JSZip();
 
@@ -1164,13 +1845,25 @@ export default function App() {
           r.readAsDataURL(item.file);
         });
         const raster = await decodeImageSourceToRaster(dataUrl, item.file.name);
-        const result = await traceImage(raster.rgba, raster.width, raster.height, options);
         const stem = item.file.name.replace(/\.[^.]+$/, '');
-        if (batchFormat === 'svg') zip.file(`${stem}.svg`, exportToSvg(result, options.precision, true));
-        else if (batchFormat === 'ai') zip.file(`${stem}.ai`, exportToAi(result, options.precision));
-        else if (batchFormat === 'eps') zip.file(`${stem}.eps`, exportToEps(result, options.precision));
-        else if (batchFormat === 'pdf') zip.file(`${stem}.pdf`, exportToPdf(result, options.precision));
-        else if (batchFormat === 'dxf') zip.file(`${stem}.dxf`, exportToDxf(result));
+        if (batchFormat === 'png') {
+          const enh = await enhanceLocal(raster.rgba, raster.width, raster.height, {
+            denoiseStrength: enhanceConfig.localDenoise,
+            sharpenAmount: enhanceConfig.localSharpen,
+            upscaleFactor: enhanceConfig.localUpscaleFactor,
+            cleanColors: enhanceConfig.localCleanColors,
+          });
+          const pngUrl = rgbaToDataUrl(enh.rgba, enh.width, enh.height);
+          const blob = await (await fetch(pngUrl)).blob();
+          zip.file(`${stem}-upscaled.png`, blob);
+        } else {
+          const result = await traceImage(raster.rgba, raster.width, raster.height, options);
+          if (batchFormat === 'svg') zip.file(`${stem}.svg`, exportToSvg(result, options.precision, true));
+          else if (batchFormat === 'ai') zip.file(`${stem}.ai`, exportToAi(result, options.precision));
+          else if (batchFormat === 'eps') zip.file(`${stem}.eps`, exportToEps(result, options.precision));
+          else if (batchFormat === 'pdf') zip.file(`${stem}.pdf`, exportToPdf(result, options.precision));
+          else if (batchFormat === 'dxf') zip.file(`${stem}.dxf`, exportToDxf(result));
+        }
 
         setBatchQueue((q) => q.map((x) => (x.id === item.id ? { ...x, status: 'done' } : x)));
       } catch (err) {
@@ -1186,13 +1879,23 @@ export default function App() {
   };
 
   const effective = resolveEffectiveOptions(options);
+  const filmstripItems: FilmstripItem[] = useMemo(
+    () =>
+      batchQueue.map((item) => ({
+        id: item.id,
+        name: item.file.name,
+        thumbUrl: item.thumbUrl,
+        active: item.id === activeBatchId,
+      })),
+    [batchQueue, activeBatchId]
+  );
 
   return (
     <div className="app-shell">
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.png,.jpg,.jpeg,.webp,.bmp,.gif,.avif,.jfif,.svg"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
@@ -1203,21 +1906,11 @@ export default function App() {
       <input
         ref={batchInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.png,.jpg,.jpeg,.webp,.bmp,.gif,.avif,.jfif,.svg"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
-          if (e.target.files) {
-            const list = Array.from(e.target.files).filter((f) => f.type.startsWith('image/'));
-            setBatchQueue((prev) => [
-              ...prev,
-              ...list.map((file) => ({
-                id: `${file.name}-${Date.now()}-${Math.random()}`,
-                file,
-                status: 'wait' as const,
-              })),
-            ]);
-          }
+          if (e.target.files) appendBatchFiles(e.target.files, true);
           e.target.value = '';
         }}
       />
@@ -1253,6 +1946,95 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
+          {account && (
+            <>
+              <button
+                type="button"
+                className={`vf-token-pill ${
+                  isAccountUnlimited(account) ? 'admin' : account.tokens < 50 ? 'low' : ''
+                }`}
+                onClick={() => setTokenModalState({ open: true, shortage: null })}
+                title="Xem số dư Token, bảng giá từng thao tác & nhóm Zalo hỗ trợ/gia hạn"
+              >
+                <Coins size={13} />
+                {isAccountUnlimited(account)
+                  ? isAdminEmail(account.email)
+                    ? 'Admin ∞'
+                    : 'Pro ∞'
+                  : `${account.tokens.toLocaleString()} Token`}
+              </button>
+              {isAdminEmail(account.email) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.18)',
+                    borderColor: 'rgba(52, 211, 153, 0.5)',
+                    color: '#a7f3d0',
+                  }}
+                  onClick={() => setShowAdminModal(true)}
+                  title="Bảng Quản Trị Admin: xem toàn bộ tài khoản, gia hạn & cấp Token"
+                >
+                  <Shield size={13} />
+                  Quản trị
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  await signOutAccount();
+                  setAccount(null);
+                  setShowAdminModal(false);
+                }}
+                title={`Đăng xuất (${account.email})`}
+              >
+                <LogOut size={13} />
+              </button>
+            </>
+          )}
+          {imageUndoStack.length > 0 && (
+            <button
+              className="btn btn-sm"
+              onClick={handleUndoImage}
+              title={
+                imageUndoStack[imageUndoStack.length - 1]?.label
+                  ? `Hoàn tác về: ${imageUndoStack[imageUndoStack.length - 1].label}`
+                  : 'Hoàn tác ảnh trước đó'
+              }
+            >
+              <Undo2 size={13} />
+              {lang === 'vi' ? 'Hoàn tác' : 'Undo'}
+            </button>
+          )}
+          <button
+            className="btn btn-sm"
+            style={{
+              background: 'linear-gradient(135deg, rgba(6, 182, 212, 0.2), rgba(99, 102, 241, 0.22))',
+              borderColor: 'rgba(56, 189, 248, 0.45)',
+              color: '#bae6fd',
+            }}
+            onClick={handleOpenPhotoStudioInline}
+            title={
+              lang === 'vi'
+                ? 'Mở Photo Studio (Tab chỉnh sửa ảnh độc lập: ánh sáng, màu sắc, bão hòa, RGB, sắc nét, khoanh vùng Blur & Xóa vật thể AI)'
+                : 'Open isolated Photo Studio (Light, Color, RGB, Sharpen, Selective Blur & AI Erase)'
+            }
+          >
+            <ImageIcon size={13} />
+            {lang === 'vi' ? 'Chỉnh sửa ảnh' : 'Photo Studio'}
+          </button>
+          <button
+            className="btn btn-sm"
+            onClick={() => handlePopOutPhotoStudioTab()}
+            title={
+              lang === 'vi'
+                ? 'Mở Photo Studio ra 1 tab trình duyệt riêng biệt (đồng bộ 2 chiều về VectorForge)'
+                : 'Open Photo Studio in a separate browser tab'
+            }
+          >
+            <ExternalLink size={13} />
+          </button>
           <button className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
             <FolderOpen size={13} />
             {t.openImage}
@@ -1278,9 +2060,19 @@ export default function App() {
           imageDataUrl={activeRaster?.dataUrl ?? null}
           imageWidth={activeRaster?.width ?? 0}
           imageHeight={activeRaster?.height ?? 0}
+          originalBitmapUrl={originalRaster?.dataUrl ?? null}
+          originalWidth={originalRaster?.width ?? 0}
+          originalHeight={originalRaster?.height ?? 0}
+          enhancedBitmapUrl={upscaledPngUrl}
+          enhancedWidth={enhancedSize.width || activeRaster?.width || 0}
+          enhancedHeight={enhancedSize.height || activeRaster?.height || 0}
+          isEnhanced={isEnhanced}
+          compareMode={tab === 'enhance' ? 'enhance' : 'vector'}
           vectorResult={vectorResult}
           svgString={previewSvgString}
           layers={layers}
+          filmstripItems={filmstripItems}
+          onSelectFilmstripItem={handleSelectBatchItem}
           viewMode={viewMode}
           setViewMode={setViewMode}
           showPaths={showPaths}
@@ -1299,6 +2091,11 @@ export default function App() {
           onOpenPicker={() => fileInputRef.current?.click()}
           onPasteClick={handlePasteButton}
           onLoadDemo={handleLoadDemo}
+          onCopyImagePng={handleCopyImagePng}
+          onDownloadImagePng={handleDownloadImagePng}
+          onPromoteEnhancedToOriginal={handlePromoteEnhancedToOriginal}
+          onCopySvg={handleCopySvg}
+          onDownloadSvg={() => handleExport('svg')}
           t={t}
         />
 
@@ -1345,37 +2142,87 @@ export default function App() {
           <div className="sidebar-body">
             {tab === 'vectorize' && (
               <>
-                {/* 3 One-Click Quick Presets */}
+                {/* 4 One-Click Quick Presets */}
                 <div className="panel-section">
                   <div className="section-title">
                     <span>{lang === 'vi' ? 'Cấu hình nhanh (1 chạm)' : 'Quick Presets'}</span>
                   </div>
-                  <div className="preset-grid">
+                  <div className="preset-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
                     <button
                       type="button"
                       className={`preset-btn ${activePreset === 'cartoon' ? 'active' : ''}`}
                       onClick={() => applyQuickPreset('cartoon')}
+                      title="32 màu, nét bo mượt cho tranh hoạt hình & 3D"
                     >
-                      <Palette size={15} />
+                      <Palette size={14} />
                       <span>{lang === 'vi' ? 'Hoạt hình' : 'Cartoon'}</span>
                     </button>
                     <button
                       type="button"
                       className={`preset-btn ${activePreset === 'photo' ? 'active' : ''}`}
                       onClick={() => applyQuickPreset('photo')}
+                      title="64 màu, tối ưu số điểm neo cho ảnh chụp"
                     >
-                      <Camera size={15} />
+                      <Camera size={14} />
                       <span>{lang === 'vi' ? 'Ảnh chụp' : 'Photo'}</span>
                     </button>
                     <button
                       type="button"
                       className={`preset-btn ${activePreset === 'text' ? 'active' : ''}`}
                       onClick={() => applyQuickPreset('text')}
+                      title="Lõi Hình học chuẩn: thẳng cạnh sao/khung, tròn vòng cung, sắc nét chữ & logo"
                     >
-                      <Type size={15} />
-                      <span>{lang === 'vi' ? 'Ảnh có Text' : 'With Text'}</span>
+                      <Type size={14} />
+                      <span>{lang === 'vi' ? 'Logo / Text' : 'Logo & Text'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`preset-btn ${activePreset === 'ultra' ? 'active' : ''}`}
+                      style={
+                        activePreset === 'ultra'
+                          ? { borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.2)', color: '#fde68a' }
+                          : { borderColor: 'rgba(245, 158, 11, 0.35)' }
+                      }
+                      onClick={() => applyQuickPreset('ultra')}
+                      title="Không giới hạn màu, giữ tối đa điểm ảnh (2048px) & chi tiết bám sát ảnh gốc nhất"
+                    >
+                      <Zap size={14} color="#fbbf24" />
+                      <span>{lang === 'vi' ? 'Tối đa (Siêu nét)' : 'Max Fidelity'}</span>
                     </button>
                   </div>
+
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      fontSize: 11.5,
+                      color: 'var(--text-secondary)',
+                      cursor: 'pointer',
+                      marginTop: 2,
+                    }}
+                    title="Chuyên dụng cho Logo / Hình khối rõ ràng: ép cạnh thẳng tắp (hết uốn éo ngôi sao), phục hồi đỉnh nhọn và làm tròn chuẩn vòng cung"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={effective.geometricFit}
+                      onChange={(e) => {
+                        setActivePreset(null);
+                        setOptions((prev) => ({
+                          ...prev,
+                          geometricFit: e.target.checked,
+                          artworkType: e.target.checked ? 'artwork' : 'illustration',
+                        }));
+                      }}
+                    />
+                    <span>
+                      {lang === 'vi'
+                        ? 'Lõi Hình học Logo/Text (Thẳng nét, tròn cung, sắc góc)'
+                        : 'Geometric Logo Engine (Crisp lines, corners & arcs)'}
+                    </span>
+                  </label>
+
+                  {fileLoadError && <div className="alert-box alert-error">{fileLoadError}</div>}
                 </div>
 
                 {/* Wizard Mode */}
@@ -1934,11 +2781,26 @@ export default function App() {
                 isEnhancing={isEnhancing}
                 enhanceError={enhanceError}
                 enhanceSuccess={enhanceSuccess}
+                upscaleProgress={upscaleProgress}
+                upscaleStatus={upscaleStatus}
                 upscaledPngUrl={upscaledPngUrl}
                 onRunEnhance={handleRunEnhance}
                 onGenerateNewImage={handleGenerateNewImage}
                 onRevertOriginal={handleRevertOriginal}
+                onPromoteEnhancedToOriginal={handlePromoteEnhancedToOriginal}
+                canUndoImage={imageUndoStack.length > 0}
+                canRedoImage={imageRedoStack.length > 0}
+                undoLabel={imageUndoStack[imageUndoStack.length - 1]?.label ?? null}
+                onUndoImage={handleUndoImage}
+                onRedoImage={handleRedoImage}
                 onDownloadUpscaledPng={handleDownloadUpscaledPng}
+                faceModel={faceModel}
+                onFaceModelChange={setFaceModel}
+                faceStrength={faceStrength}
+                onFaceStrengthChange={setFaceStrength}
+                autoFaceAfterUpscale={autoFaceAfterUpscale}
+                onAutoFaceAfterUpscaleChange={setAutoFaceAfterUpscale}
+                onRunFaceRestore={handleRunFaceRestore}
                 lang={lang}
                 t={t}
               />
@@ -1948,15 +2810,17 @@ export default function App() {
               <div className="panel-section">
                 <div className="section-title">
                   <span>{t.tabBatch}</span>
-                  <span>{batchQueue.length} files</span>
+                  <span>{batchQueue.length} ảnh</span>
                 </div>
-                <p style={{ color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.5 }}>
-                  {t.batchDesc}
+                <p style={{ color: 'var(--text-secondary)', fontSize: 11.5, lineHeight: 1.45 }}>
+                  {lang === 'vi'
+                    ? 'Chọn nhiều ảnh cùng lúc — bấm vào từng ảnh để xem/chỉnh trên khung chính, hoặc xuất toàn bộ thành 1 file .ZIP.'
+                    : 'Select multiple images — click any thumbnail to inspect/edit on canvas, or batch export all to one .ZIP.'}
                 </p>
 
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
-                    className="btn btn-sm"
+                    className="btn btn-sm btn-primary"
                     style={{ flex: 1 }}
                     onClick={() => batchInputRef.current?.click()}
                   >
@@ -1965,17 +2829,20 @@ export default function App() {
                   </button>
                   <select
                     className="select-input"
-                    style={{ width: 92 }}
+                    style={{ width: 112 }}
                     value={batchFormat}
-                    onChange={(e) => setBatchFormat(e.target.value as ExportFormat)}
+                    onChange={(e) => setBatchFormat(e.target.value as BatchFormat)}
                   >
                     <option value="svg">.SVG</option>
                     <option value="ai">.AI</option>
                     <option value="eps">.EPS</option>
                     <option value="pdf">.PDF</option>
                     <option value="dxf">.DXF</option>
+                    <option value="png">.PNG (Upscale)</option>
                   </select>
                 </div>
+
+                {fileLoadError && <div className="alert-box alert-error">{fileLoadError}</div>}
 
                 {batchQueue.length > 0 && (
                   <div
@@ -1983,18 +2850,49 @@ export default function App() {
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 6,
-                      maxHeight: 280,
+                      maxHeight: 340,
                       overflowY: 'auto',
                     }}
                   >
                     {batchQueue.map((item) => (
-                      <div key={item.id} className="batch-item">
-                        <span className="batch-name" title={item.file.name}>
-                          {item.file.name}
-                        </span>
+                      <div
+                        key={item.id}
+                        className={`batch-thumb-card ${item.id === activeBatchId ? 'active' : ''}`}
+                        onClick={() => handleSelectBatchItem(item.id)}
+                        title="Bấm để mở ảnh này lên khung xem trước"
+                      >
+                        <img className="batch-thumb-img" src={item.thumbUrl} alt={item.file.name} />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 500,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {item.file.name}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                            {(item.file.size / 1024).toFixed(0)} KB
+                            {item.error ? ` • Lỗi: ${item.error.slice(0, 40)}` : ''}
+                          </div>
+                        </div>
                         <span className={`status-badge status-${item.status}`}>
                           {item.status.toUpperCase()}
                         </span>
+                        <button
+                          type="button"
+                          className="file-close-btn"
+                          title="Xóa ảnh khỏi danh sách"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveBatchItem(item.id);
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -2011,7 +2909,15 @@ export default function App() {
                     {t.runBatch}
                   </button>
                   {batchQueue.length > 0 && !isBatchRunning && (
-                    <button className="btn" onClick={() => setBatchQueue([])}>
+                    <button
+                      className="btn"
+                      title="Xóa toàn bộ danh sách"
+                      onClick={() => {
+                        batchQueue.forEach((x) => URL.revokeObjectURL(x.thumbUrl));
+                        setBatchQueue([]);
+                        setActiveBatchId(null);
+                      }}
+                    >
                       <Trash2 size={14} />
                     </button>
                   )}
@@ -2027,14 +2933,44 @@ export default function App() {
                     {svgString && <span>{(new Blob([svgString]).size / 1024).toFixed(1)} KB SVG</span>}
                   </div>
 
-                  <button
-                    className={`btn ${copiedFeedback ? 'btn-success' : 'btn-primary'}`}
-                    disabled={!vectorResult}
-                    onClick={handleCopySvg}
-                  >
-                    {copiedFeedback ? <Check size={15} /> : <Copy size={15} />}
-                    {copiedFeedback ? t.copied : t.copySvg}
-                  </button>
+                  {/* Quick Copy PNG & Download PNG right inside Export tab */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={!activeRaster}
+                      onClick={() => handleCopyImagePng(isEnhanced ? 'enhanced' : 'vector')}
+                    >
+                      <Copy size={13} />
+                      Copy ảnh PNG
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      disabled={!activeRaster}
+                      onClick={() => handleDownloadImagePng(isEnhanced ? 'enhanced' : 'vector')}
+                    >
+                      <Download size={13} />
+                      Tải ảnh PNG
+                    </button>
+                  </div>
+
+                  <div className="field">
+                    <div className="field-row">
+                      <span>{lang === 'vi' ? 'Độ chính xác tọa độ SVG' : 'SVG Coordinate Precision'}</span>
+                      <strong>{options.precision} số thập phân</strong>
+                    </div>
+                    <div className="segmented cols-3">
+                      {[1, 2, 3].map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          className={`seg-btn ${options.precision === p ? 'active' : ''}`}
+                          onClick={() => setOptions((prev) => ({ ...prev, precision: p }))}
+                        >
+                          {p === 1 ? '1 (Nhẹ)' : p === 2 ? '2 (Chuẩn)' : '3 (Siêu chính xác)'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
                   <div className="export-grid">
                     <button
@@ -2147,6 +3083,43 @@ export default function App() {
           </div>
         </aside>
       </div>
+
+      {/* Completely Isolated Photo Studio Workspace (zero interference with VectorForge tabs) */}
+      {photoStudioOpen && (
+        <PhotoEditorStudio
+          initialImage={photoStudioSeed}
+          lang={lang}
+          onChargeTokens={chargeTokens}
+          onApplyToVectorForge={handleApplyFromPhotoStudio}
+          onClose={() => setPhotoStudioOpen(false)}
+          onPopOutNewTab={(cur) => handlePopOutPhotoStudioTab(cur)}
+        />
+      )}
+
+      {/* Mandatory Auth Gate (Email + Google + Facebook OAuth) */}
+      {authReady && !account && (
+        <AuthGateModal onAuthenticated={(acc) => setAccount(acc)} />
+      )}
+
+      {/* Out-of-Tokens / Pricing Schedule / Zalo Support & Extension Modal */}
+      {tokenModalState.open && account && (
+        <TokenLimitModal
+          account={account}
+          shortage={tokenModalState.shortage}
+          onClose={() => setTokenModalState({ open: false, shortage: null })}
+        />
+      )}
+
+      {/* Admin Dashboard (Strictly gated to holi1512@gmail.com & linhvidai14@gmail.com) */}
+      {showAdminModal && account && isAdminEmail(account.email) && (
+        <AdminDashboardModal
+          currentAdmin={account}
+          onClose={() => {
+            setShowAdminModal(false);
+            refreshAccount();
+          }}
+        />
+      )}
     </div>
   );
 }

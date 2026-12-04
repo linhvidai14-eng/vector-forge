@@ -490,8 +490,8 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
         {layers.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', fontSize: 12, lineHeight: 1.5 }}>
             {lang === 'vi'
-              ? 'Bấm "Tách Chủ Thể AI (RMBG-1.4)" ở trên để mask nhân vật chuẩn studio (không đục lỗ áo, không lem bóng chân), hoặc dùng "Tách chữ & Poster"!'
-              : 'Click "AI Subject Cutout (RMBG-1.4)" for studio-grade character masking, or "Auto Split Poster" for graphics!'}
+              ? 'Bấm "Tách Chủ Thể AI + Vá Nền Mịn" ở trên để mask nhân vật chuẩn studio (không đục lỗ áo, không lem bóng chân), hoặc dùng "Tách chữ & Poster"!'
+              : 'Click "AI Subject Cutout + Clean Backdrop" above for studio-grade character masking, or "Auto Split Poster"!'}
           </p>
         ) : (
           <>

@@ -1,15 +1,20 @@
 import React, { useState } from 'react';
 import {
+  ArrowUpCircle,
   CheckCircle2,
   Download,
   ExternalLink,
   KeyRound,
   Loader2,
+  Redo2,
   RefreshCw,
   RotateCcw,
+  ScanFace,
   Sparkles,
+  Undo2,
   Wand2,
 } from 'lucide-react';
+import type { FaceRestoreModelId } from '../services/aiFaceRestore';
 import {
   detectGeminiModels,
   ENHANCE_PRESET_PROMPTS,
@@ -29,11 +34,26 @@ interface AiEnhancePanelProps {
   isEnhancing: boolean;
   enhanceError: string | null;
   enhanceSuccess: string | null;
+  upscaleProgress: number;
+  upscaleStatus: string | null;
   upscaledPngUrl: string | null;
   onRunEnhance: () => void;
   onGenerateNewImage: (prompt: string) => void;
   onRevertOriginal: () => void;
+  onPromoteEnhancedToOriginal: () => void;
+  canUndoImage: boolean;
+  canRedoImage: boolean;
+  undoLabel: string | null;
+  onUndoImage: () => void;
+  onRedoImage: () => void;
   onDownloadUpscaledPng: () => void;
+  faceModel: FaceRestoreModelId;
+  onFaceModelChange: (m: FaceRestoreModelId) => void;
+  faceStrength: number;
+  onFaceStrengthChange: (v: number) => void;
+  autoFaceAfterUpscale: boolean;
+  onAutoFaceAfterUpscaleChange: (v: boolean) => void;
+  onRunFaceRestore: () => void;
   lang: Lang;
   t: (typeof COPY)['vi'] | (typeof COPY)['en'];
 }
@@ -46,11 +66,26 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
   isEnhancing,
   enhanceError,
   enhanceSuccess,
+  upscaleProgress,
+  upscaleStatus,
   upscaledPngUrl,
   onRunEnhance,
   onGenerateNewImage,
   onRevertOriginal,
+  onPromoteEnhancedToOriginal,
+  canUndoImage,
+  canRedoImage,
+  undoLabel,
+  onUndoImage,
+  onRedoImage,
   onDownloadUpscaledPng,
+  faceModel,
+  onFaceModelChange,
+  faceStrength,
+  onFaceStrengthChange,
+  autoFaceAfterUpscale,
+  onAutoFaceAfterUpscaleChange,
+  onRunFaceRestore,
   lang,
   t,
 }) => {
@@ -85,7 +120,7 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
   };
 
   const providers: { id: EnhanceProvider; label: string }[] = [
-    { id: 'local', label: lang === 'vi' ? 'Upscale 2×–8× (Miễn phí)' : 'Local 2×–8× (Free)' },
+    { id: 'local', label: lang === 'vi' ? 'AI Real-ESRGAN 2×–8× (Miễn phí GPU)' : 'Real-ESRGAN AI 2×–8× (Free GPU)' },
     { id: 'gemini', label: 'Gemini Free API' },
     { id: 'pollinations', label: 'Pollinations (Free)' },
     { id: 'huggingface', label: 'Hugging Face (Free)' },
@@ -115,9 +150,40 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
           ))}
         </div>
 
-        {/* 1. Local Built-in Progressive 2x / 4x / 8x Upscale */}
+        {/* 1. Local Built-in Real-ESRGAN x4plus AI (WebGPU/WASM) OR Fast Classic Upscale */}
         {config.provider === 'local' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+            <div className="field">
+              <div className="field-row">
+                <span>{lang === 'vi' ? 'Công nghệ làm nét (100% Miễn phí)' : 'Local Upscale Engine'}</span>
+              </div>
+              <div className="segmented cols-2">
+                <button
+                  type="button"
+                  className={`seg-btn ${(config.localEngine || 'realesrgan') === 'realesrgan' ? 'active' : ''}`}
+                  onClick={() => set('localEngine', 'realesrgan')}
+                  title="Mạng Neural Real-ESRGAN x4plus thật (tái tạo chi tiết siêu nét ngay trên GPU trình duyệt, 0 API Key)"
+                >
+                  AI Real-ESRGAN (Nét thật)
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${config.localEngine === 'classic' ? 'active' : ''}`}
+                  onClick={() => set('localEngine', 'classic')}
+                  title="Phóng nhanh Catmull-Rom tức thì không tải model"
+                >
+                  Cổ điển (Nhanh)
+                </button>
+              </div>
+              {(config.localEngine || 'realesrgan') === 'realesrgan' && (
+                <span style={{ fontSize: 11, color: '#93c5fd', lineHeight: 1.4 }}>
+                  {lang === 'vi'
+                    ? 'Chạy mạng Neural Real-ESRGAN x4plus (34MB FP16, chuẩn Upscayl) trực tiếp trên WebGPU/WASM — tái tạo chi tiết thật thay vì nội suy mờ, chỉ tải model 1 lần và tự lưu cache!'
+                    : 'Runs genuine Real-ESRGAN x4plus neural network (34MB FP16) locally via WebGPU/WASM — reconstructs crisp details with zero API keys.'}
+                </span>
+              )}
+            </div>
+
             <div className="field">
               <div className="field-row">
                 <span>{lang === 'vi' ? 'Hệ số phóng đại (Upscale)' : 'Upscale Factor'}</span>
@@ -135,53 +201,77 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
                   </button>
                 ))}
               </div>
-              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {lang === 'vi'
-                  ? 'Phóng đại từng nấc Catmull-Rom + khử nhiễu giữ cạnh (an toàn tối đa 4096px, không tràn RAM).'
-                  : 'Progressive multi-stage edge-directed upscale (safely capped at 4096px).'}
-              </span>
             </div>
 
-            <div className="field">
-              <div className="field-row">
-                <span>{lang === 'vi' ? 'Khử nhiễu giữ cạnh (Bilateral)' : 'Edge-Preserving Denoise'}</span>
-                <strong>{config.localDenoise}%</strong>
+            {config.localEngine === 'classic' && (
+              <>
+                <div className="field">
+                  <div className="field-row">
+                    <span>{lang === 'vi' ? 'Khử nhiễu giữ cạnh (Để 0% cho ảnh chụp)' : 'Edge Denoise (0% for photos)'}</span>
+                    <strong>{config.localDenoise}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={config.localDenoise}
+                    onChange={(e) => set('localDenoise', Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span>{lang === 'vi' ? 'Tăng sắc nét biên (Unsharp)' : 'Edge Sharpen (Unsharp)'}</span>
+                    <strong>{config.localSharpen}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={config.localSharpen}
+                    onChange={(e) => set('localSharpen', Number(e.target.value))}
+                  />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={config.localCleanColors}
+                    onChange={(e) => set('localCleanColors', e.target.checked)}
+                  />
+                  <span>
+                    {lang === 'vi'
+                      ? 'Làm phẳng mảng màu (Chỉ dùng cho Logo phẳng, không bật với ảnh chụp)'
+                      : 'Color flattening (Flat logos only, keep OFF for photos)'}
+                  </span>
+                </label>
+              </>
+            )}
+
+            {upscaleStatus && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ fontSize: 11, color: '#93c5fd' }}>{upscaleStatus}</div>
+                {upscaleProgress > 0 && upscaleProgress < 100 && (
+                  <div
+                    style={{
+                      height: 5,
+                      borderRadius: 99,
+                      background: 'rgba(148,163,184,0.2)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${upscaleProgress}%`,
+                        height: '100%',
+                        background: 'linear-gradient(90deg, #38bdf8, #4ade80)',
+                        transition: 'width 0.2s ease',
+                      }}
+                    />
+                  </div>
+                )}
               </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={config.localDenoise}
-                onChange={(e) => set('localDenoise', Number(e.target.value))}
-              />
-            </div>
-
-            <div className="field">
-              <div className="field-row">
-                <span>{lang === 'vi' ? 'Tăng sắc nét biên (Unsharp)' : 'Edge Sharpen (Unsharp)'}</span>
-                <strong>{config.localSharpen}%</strong>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={config.localSharpen}
-                onChange={(e) => set('localSharpen', Number(e.target.value))}
-              />
-            </div>
-
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={config.localCleanColors}
-                onChange={(e) => set('localCleanColors', e.target.checked)}
-              />
-              <span>
-                {lang === 'vi'
-                  ? 'Làm phẳng mảng màu mạnh hơn (hợp Logo phẳng)'
-                  : 'Extra color flattening (great for flat logos)'}
-              </span>
-            </label>
+            )}
           </div>
         )}
 
@@ -502,7 +592,7 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+        <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
           <button
             type="button"
             className="btn btn-primary"
@@ -518,12 +608,69 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
               type="button"
               className="btn"
               onClick={onRevertOriginal}
-              title={t.revertOriginal}
+              title={lang === 'vi' ? 'Bỏ kết quả Upscale vừa chạy, giữ ảnh gốc hiện tại' : t.revertOriginal}
             >
               <RotateCcw size={14} />
             </button>
           )}
         </div>
+
+        {/* Promote Upscaled Result -> New Original + Undo / Redo History */}
+        {(isEnhanced && upscaledPngUrl) && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{
+              background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(56, 189, 248, 0.22))',
+              borderColor: 'rgba(52, 211, 153, 0.5)',
+              color: '#a7f3d0',
+              fontWeight: 600,
+            }}
+            disabled={isEnhancing}
+            onClick={onPromoteEnhancedToOriginal}
+            title={
+              lang === 'vi'
+                ? 'Đặt ảnh sau Upscale thành ảnh gốc mới để tiếp tục Vector hóa, Tách Layer, Chỉnh sửa hoặc Upscale thêm (có thể Hoàn tác)'
+                : 'Promote upscaled result to be the new source image (undoable)'
+            }
+          >
+            <ArrowUpCircle size={14} />
+            {lang === 'vi' ? 'Chuyển ảnh sau Upscale → Ảnh gốc' : 'Use Upscaled as Original'}
+          </button>
+        )}
+
+        {(canUndoImage || canRedoImage) && (
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              disabled={!canUndoImage || isEnhancing}
+              onClick={onUndoImage}
+              title={
+                undoLabel
+                  ? `${lang === 'vi' ? 'Hoàn tác về:' : 'Undo to:'} ${undoLabel}`
+                  : lang === 'vi'
+                  ? 'Hoàn tác về ảnh trước đó (Ctrl+Z)'
+                  : 'Undo previous image (Ctrl+Z)'
+              }
+            >
+              <Undo2 size={13} />
+              {lang === 'vi' ? 'Hoàn tác' : 'Undo'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              disabled={!canRedoImage || isEnhancing}
+              onClick={onRedoImage}
+              title={lang === 'vi' ? 'Làm lại bước vừa hoàn tác' : 'Redo'}
+            >
+              <Redo2 size={13} />
+              {lang === 'vi' ? 'Làm lại' : 'Redo'}
+            </button>
+          </div>
+        )}
 
         {upscaledPngUrl && (
           <button type="button" className="btn btn-success btn-sm" onClick={onDownloadUpscaledPng}>
@@ -539,6 +686,87 @@ export const AiEnhancePanel: React.FC<AiEnhancePanelProps> = ({
             {enhanceSuccess}
           </div>
         )}
+      </div>
+
+      {/* Dedicated AI Face & Hair Detail Restoration (GFPGAN v1.4 / GPEN-BFR-256) */}
+      <div className="panel-section">
+        <div className="section-title">
+          <span>
+            <ScanFace size={13} style={{ display: 'inline', marginRight: 5, verticalAlign: '-2px' }} />
+            {lang === 'vi'
+              ? 'Làm rõ nét Khuôn mặt & Tóc (AI Chân dung)'
+              : 'AI Face & Hair Restoration'}
+          </span>
+        </div>
+        <span style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.45 }}>
+          {lang === 'vi'
+            ? 'Tự nhận diện khuôn mặt bằng OpenCV YuNet và khôi phục riêng mắt, lông mi, mũi, môi & từng sợi tóc siêu nét (giữ nguyên nền) bằng TencentARC GFPGAN v1.4 / GPEN — 100% miễn phí trên trình duyệt.'
+            : 'Auto-detects faces via OpenCV YuNet and restores eyes, lips & hair strands via GFPGAN v1.4 / GPEN locally.'}
+        </span>
+
+        <div className="segmented cols-2">
+          <button
+            type="button"
+            className={`seg-btn ${faceModel === 'gfpgan-1.4' ? 'active' : ''}`}
+            onClick={() => onFaceModelChange('gfpgan-1.4')}
+            title="TencentARC GFPGAN v1.4 FP16 (512px, 162MB) — tái tạo mắt, môi, đường nét tóc sắc nét nhất"
+          >
+            GFPGAN v1.4 (512px)
+          </button>
+          <button
+            type="button"
+            className={`seg-btn ${faceModel === 'gpen-256' ? 'active' : ''}`}
+            onClick={() => onFaceModelChange('gpen-256')}
+            title="GPEN-BFR-256 (256px, 72MB) — tải nhanh gấp đôi, nhẹ máy"
+          >
+            GPEN-256 (Nhanh)
+          </button>
+        </div>
+
+        <div className="field">
+          <div className="field-row">
+            <span>{lang === 'vi' ? 'Cường độ làm nét mặt & tóc' : 'Face Restoration Strength'}</span>
+            <strong>{faceStrength}%</strong>
+          </div>
+          <input
+            type="range"
+            min={20}
+            max={100}
+            value={faceStrength}
+            onChange={(e) => onFaceStrengthChange(Number(e.target.value))}
+          />
+        </div>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 11.5 }}>
+          <input
+            type="checkbox"
+            checked={autoFaceAfterUpscale}
+            onChange={(e) => onAutoFaceAfterUpscaleChange(e.target.checked)}
+          />
+          <span>
+            {lang === 'vi'
+              ? 'Tự làm nét khuôn mặt ngay sau khi bấm Upscale'
+              : 'Auto-restore faces right after Upscale'}
+          </span>
+        </label>
+
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{
+            background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.22), rgba(139, 92, 246, 0.24))',
+            borderColor: 'rgba(244, 114, 182, 0.5)',
+            color: '#fbcfe8',
+            fontWeight: 600,
+          }}
+          disabled={!hasImage || isEnhancing}
+          onClick={onRunFaceRestore}
+        >
+          {isEnhancing ? <Loader2 size={13} className="spin" /> : <ScanFace size={14} />}
+          {lang === 'vi'
+            ? 'Làm rõ nét khuôn mặt & tóc ngay'
+            : 'Restore Faces & Hair Now'}
+        </button>
       </div>
 
       {/* Text-to-Image Generator from Free API Hub (for generating fresh logos/mascots/backgrounds straight to vector!) */}
