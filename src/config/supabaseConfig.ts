@@ -10,13 +10,12 @@
  * để bạn trải nghiệm đầy đủ màn hình đăng nhập, 1000 token, hồi 300/ngày, Modal Zalo & Admin Dashboard.
  */
 
-export const SUPABASE_URL = '';
-export const SUPABASE_ANON_KEY = '';
+export const SUPABASE_URL = 'https://dffvvxxnhslwjjmwvmqt.supabase.co';
+export const SUPABASE_ANON_KEY =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRmZnZ2eHhuaHNsd2pqbXd2bXF0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzNjUxNDUsImV4cCI6MjExMTk0MTE0NX0.zWzxHh4JZyI7XPEuNoNDFJUnUQGnPiss1rmbdn6RkoY';
 
-export const ADMIN_EMAILS = [
-  'holi1512@gmail.com',
-  'linhvidai14@gmail.com',
-] as const;
+// Admin roles are enforced 100% server-side in Supabase PostgreSQL RLS (never exposed in client bundle!)
+export const ADMIN_EMAILS: readonly string[] = [];
 
 export const ZALO_SUPPORT_GROUP_URL = 'https://zalo.me/g/aumzs3jzsgdt6ty0vxri';
 

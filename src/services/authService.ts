@@ -100,9 +100,14 @@ export function getNextVietnamRefillCountdown(): string {
   return `${hrs} giờ ${mins} phút`;
 }
 
+export function isAccountAdmin(acc: UserAccount | null | undefined): boolean {
+  if (!acc) return false;
+  return acc.role === 'admin' || isAdminEmail(acc.email);
+}
+
 export function isAccountUnlimited(acc: UserAccount | null | undefined): boolean {
   if (!acc) return false;
-  if (acc.role === 'admin' || isAdminEmail(acc.email)) return true;
+  if (isAccountAdmin(acc)) return true;
   if (acc.planTier === 'unlimited') return true;
   if (acc.planTier === 'pro') {
     if (!acc.planExpiresAt) return true;
@@ -207,6 +212,23 @@ function mapLogRow(row: any): UsageLogEntry {
 // LOCAL SANDBOX STORE (Used ONLY when Supabase URL/Key are not yet configured)
 // ============================================================================
 
+function localizeAuthError(msg: string): string {
+  const m = msg.toLowerCase();
+  if (m.includes('invalid login credentials')) {
+    return 'Email hoặc mật khẩu chưa chính xác. Nếu bạn chưa có tài khoản, hãy chuyển sang tab "Đăng ký (+1.000 Token)".';
+  }
+  if (m.includes('user already registered')) {
+    return 'Email này đã được đăng ký — vui lòng chuyển sang tab "Đăng nhập".';
+  }
+  if (m.includes('provider is not enabled') || m.includes('unsupported provider')) {
+    return 'Cổng đăng nhập nhanh này đang chờ bật OAuth Client ID trên Supabase — vui lòng dùng tab "Đăng ký (+1.000 Token)" bằng Email ngay bên dưới hoặc "Dùng thử nhanh (300 Token)"!';
+  }
+  if (m.includes('email rate limit exceeded')) {
+    return 'Bạn thao tác quá nhanh, vui lòng chờ 1 phút rồi thử lại.';
+  }
+  return msg;
+}
+
 function simpleHash(pw: string): string {
   let h = 2166136261;
   for (let i = 0; i < pw.length; i++) {
@@ -228,49 +250,8 @@ function loadSandboxDb(): LocalSandboxDb {
   } catch {
     // ignore
   }
-  const today = getVietnamDateString();
-  const nowIso = new Date().toISOString();
   const seeded: LocalSandboxDb = {
-    users: [
-      {
-        id: 'admin-holi1512',
-        email: 'holi1512@gmail.com',
-        displayName: 'Admin Holi',
-        avatarUrl: '',
-        authProvider: 'google',
-        role: 'admin',
-        tokens: INITIAL_SIGNUP_TOKENS,
-        totalTokensSpent: 0,
-        totalActions: 0,
-        lastRefillDay: today,
-        planTier: 'unlimited',
-        planExpiresAt: null,
-        isBanned: false,
-        adminNote: 'Quản trị viên chính',
-        createdAt: nowIso,
-        lastActiveAt: nowIso,
-        passwordHash: simpleHash('admin123456'),
-      },
-      {
-        id: 'admin-linhvidai14',
-        email: 'linhvidai14@gmail.com',
-        displayName: 'Admin Linh',
-        avatarUrl: '',
-        authProvider: 'google',
-        role: 'admin',
-        tokens: INITIAL_SIGNUP_TOKENS,
-        totalTokensSpent: 0,
-        totalActions: 0,
-        lastRefillDay: today,
-        planTier: 'unlimited',
-        planExpiresAt: null,
-        isBanned: false,
-        adminNote: 'Quản trị viên chính',
-        createdAt: nowIso,
-        lastActiveAt: nowIso,
-        passwordHash: simpleHash('admin123456'),
-      },
-    ],
+    users: [],
     logs: [],
   };
   saveSandboxDb(seeded);
@@ -439,6 +420,7 @@ export async function signUpWithEmail(
 
   const sb = getSupabase();
   if (sb) {
+    localStorage.removeItem(LS_SANDBOX_SESSION_KEY);
     const { data, error } = await sb.auth.signUp({
       email,
       password,
@@ -447,7 +429,7 @@ export async function signUpWithEmail(
         emailRedirectTo: `${window.location.origin}${window.location.pathname}`,
       },
     });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(localizeAuthError(error.message));
     if (!data.session) {
       return { account: null, needsEmailConfirmation: true };
     }
@@ -493,8 +475,9 @@ export async function signInWithEmail(emailRaw: string, password: string): Promi
 
   const sb = getSupabase();
   if (sb) {
+    localStorage.removeItem(LS_SANDBOX_SESSION_KEY);
     const { error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(localizeAuthError(error.message));
     const acc = await getCurrentAccount();
     if (!acc) throw new Error('Không thể tải thông tin tài khoản.');
     return acc;
@@ -530,13 +513,14 @@ export async function signInWithSocial(
 ): Promise<UserAccount | null> {
   const sb = getSupabase();
   if (sb) {
+    localStorage.removeItem(LS_SANDBOX_SESSION_KEY);
     const { error } = await sb.auth.signInWithOAuth({
       provider,
       options: {
         redirectTo: `${window.location.origin}${window.location.pathname}`,
       },
     });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(localizeAuthError(error.message));
     return null; // Browser will redirect to Google / Facebook
   }
 

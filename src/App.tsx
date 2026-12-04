@@ -95,10 +95,11 @@ import {
   saveStudioSession,
   subscribeStudioApply,
 } from './photo-editor/studioBridge';
-import { isAdminEmail, TOKEN_ACTIONS, type TokenActionCode } from './config/supabaseConfig';
+import { TOKEN_ACTIONS, type TokenActionCode } from './config/supabaseConfig';
 import {
   consumeActionTokens,
   getCurrentAccount,
+  isAccountAdmin,
   isAccountUnlimited,
   onAuthStateChanged,
   signOutAccount,
@@ -1973,7 +1974,7 @@ export default function App() {
               >
                 <Coins size={13} />
                 {isAccountUnlimited(account)
-                  ? isAdminEmail(account.email)
+                  ? isAccountAdmin(account)
                     ? 'Admin ∞'
                     : 'Pro ∞'
                   : account.isGuest
@@ -1994,7 +1995,7 @@ export default function App() {
                   Đăng ký (+1.000)
                 </button>
               )}
-              {isAdminEmail(account.email) && (
+              {isAccountAdmin(account) && (
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -3157,8 +3158,8 @@ export default function App() {
       {/* In-App Visual Quick User Guide Modal */}
       {showGuideModal && <UserGuideModal onClose={() => setShowGuideModal(false)} />}
 
-      {/* Admin Dashboard (Strictly gated to holi1512@gmail.com & linhvidai14@gmail.com) */}
-      {showAdminModal && account && isAdminEmail(account.email) && (
+      {/* Admin Dashboard (Strictly gated by server-verified role === 'admin') */}
+      {showAdminModal && account && isAccountAdmin(account) && (
         <AdminDashboardModal
           currentAdmin={account}
           onClose={() => {
