@@ -6,39 +6,45 @@ import {
   Lock,
   Mail,
   MessageCircle,
-  ShieldCheck,
   Sparkles,
   UserPlus,
+  X,
+  Zap,
 } from 'lucide-react';
 import {
-  ADMIN_EMAILS,
   DAILY_REFILL_FLOOR,
   INITIAL_SIGNUP_TOKENS,
   ZALO_SUPPORT_GROUP_URL,
 } from '../config/supabaseConfig';
 import {
-  isSupabaseConfigured,
   signInWithEmail,
   signInWithSocial,
   signUpWithEmail,
+  startGuestTrial,
   type UserAccount,
 } from '../services/authService';
 import './authModals.css';
 
 interface AuthGateModalProps {
+  initialMode?: 'login' | 'register';
+  allowClose?: boolean;
+  onClose?: () => void;
   onAuthenticated: (acc: UserAccount) => void;
 }
 
-export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+export const AuthGateModal: React.FC<AuthGateModalProps> = ({
+  initialMode = 'login',
+  allowClose = false,
+  onClose,
+  onAuthenticated,
+}) => {
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-
-  const isLiveSupabase = isSupabaseConfigured();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,7 +56,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
         const res = await signUpWithEmail(email, password, displayName);
         if (res.needsEmailConfirmation) {
           setInfo(
-            'Đã gửi email xác nhận tài khoản! Hãy kiểm tra hộp thư (kể cả Spam) để kích hoạt và nhận ngay 1.000 token miễn phí.'
+            'Đã gửi email xác nhận tài khoản! Hãy kiểm tra hộp thư (kể cả Spam) để kích hoạt và nhận ngay 1,000 Token miễn phí.'
           );
         } else if (res.account) {
           onAuthenticated(res.account);
@@ -66,13 +72,12 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
     }
   };
 
-  const handleSocial = async (provider: 'google' | 'facebook', presetEmail?: string) => {
+  const handleSocial = async (provider: 'google' | 'facebook') => {
     setError(null);
     setInfo(null);
     setBusy(true);
     try {
-      const targetEmail = presetEmail ?? email;
-      const acc = await signInWithSocial(provider, targetEmail);
+      const acc = await signInWithSocial(provider, email || undefined);
       if (acc) onAuthenticated(acc);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -81,9 +86,26 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
     }
   };
 
+  const handleQuickGuestTrial = () => {
+    const guest = startGuestTrial();
+    onAuthenticated(guest);
+  };
+
   return (
-    <div className="vf-modal-backdrop">
-      <div className="vf-auth-card">
+    <div className="vf-modal-backdrop" onClick={allowClose ? onClose : undefined}>
+      <div className="vf-auth-card" onClick={(e) => e.stopPropagation()} style={{ position: 'relative' }}>
+        {allowClose && onClose && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ position: 'absolute', top: 14, right: 14 }}
+            onClick={onClose}
+            title="Đóng"
+          >
+            <X size={14} />
+          </button>
+        )}
+
         {/* Header */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 6 }}>
           <div
@@ -101,7 +123,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
             <Sparkles size={22} />
           </div>
           <h2 style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>
-            Đăng nhập VectorForge Studio
+            VectorForge Studio
           </h2>
           <p style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.45 }}>
             Chuyển ảnh sang Vector siêu nét, Tách Layer AI, Upscale Real-ESRGAN, Làm nét khuôn mặt GFPGAN & Photo Studio.
@@ -129,22 +151,24 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
           </span>
         </div>
 
-        {!isLiveSupabase && (
-          <div
-            style={{
-              padding: '8px 10px',
-              borderRadius: 8,
-              background: 'rgba(56, 189, 248, 0.1)',
-              border: '1px solid rgba(56, 189, 248, 0.3)',
-              fontSize: 11,
-              color: '#bae6fd',
-              lineHeight: 1.4,
-            }}
-          >
-            <ShieldCheck size={12} style={{ display: 'inline', marginRight: 4, verticalAlign: '-2px' }} />
-            <strong>Chế độ Test Local</strong> (chưa dán khóa Supabase — có thể gắn Supabase thật trong mục <em>Quản trị Admin → Kết nối Supabase</em>).
-          </div>
-        )}
+        {/* One-Click Quick Guest Trial (300 Tokens, NO daily refill) */}
+        <button
+          type="button"
+          className="btn"
+          style={{
+            height: 40,
+            background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(14, 165, 233, 0.22))',
+            borderColor: 'rgba(52, 211, 153, 0.5)',
+            color: '#a7f3d0',
+            fontWeight: 600,
+            fontSize: 13,
+          }}
+          disabled={busy}
+          onClick={handleQuickGuestTrial}
+        >
+          <Zap size={15} color="#34d399" />
+          Dùng thử nhanh (300 Token — Không cần đăng ký)
+        </button>
 
         {/* Quick Social OAuth Buttons */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -188,33 +212,6 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
           </button>
         </div>
 
-        {/* Local Sandbox Quick Admin Shortcuts (ONLY shown when running unconfigured local sandbox) */}
-        {!isLiveSupabase && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <div style={{ fontSize: 10.5, color: '#94a3b8', textAlign: 'center' }}>
-              Test nhanh Local (1 chạm):
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              {ADMIN_EMAILS.map((adm) => (
-                <button
-                  key={adm}
-                  type="button"
-                  className="btn btn-sm"
-                  style={{
-                    fontSize: 10.5,
-                    borderColor: 'rgba(52, 211, 153, 0.4)',
-                    color: '#a7f3d0',
-                  }}
-                  disabled={busy}
-                  onClick={() => handleSocial('google', adm)}
-                >
-                  Admin: {adm.split('@')[0]}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         <div className="vf-divider-line">hoặc dùng Email & Mật khẩu</div>
 
         {/* Mode Tabs */}
@@ -237,7 +234,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({ onAuthenticated })
               setError(null);
             }}
           >
-            Đăng ký (+1000 Token)
+            Đăng ký (+1.000 Token)
           </button>
         </div>
 

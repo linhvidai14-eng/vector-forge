@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
+  BookOpen,
   Camera,
   Check,
   Clipboard,
@@ -25,6 +26,7 @@ import {
   Trash2,
   Type,
   Undo2,
+  UserPlus,
   Wand2,
   X,
   Zap,
@@ -105,6 +107,7 @@ import {
 import { AuthGateModal } from './components/AuthGateModal';
 import { TokenLimitModal } from './components/TokenLimitModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
+import { UserGuideModal } from './components/UserGuideModal';
 
 type SidebarTab = 'vectorize' | 'layers' | 'enhance' | 'batch' | 'export';
 type ExportFormat = 'svg' | 'ai' | 'eps' | 'pdf' | 'dxf';
@@ -334,6 +337,9 @@ export default function App() {
   // Auth, Token Economy & Admin Dashboard state
   const [account, setAccount] = useState<UserAccount | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+  const [forceShowAuthModal, setForceShowAuthModal] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [tokenModalState, setTokenModalState] = useState<{
     open: boolean;
@@ -1946,6 +1952,15 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setShowGuideModal(true)}
+            title="Hướng dẫn sử dụng nhanh các tính năng & phím tắt"
+          >
+            <BookOpen size={13} />
+            Hướng dẫn
+          </button>
           {account && (
             <>
               <button
@@ -1961,8 +1976,24 @@ export default function App() {
                   ? isAdminEmail(account.email)
                     ? 'Admin ∞'
                     : 'Pro ∞'
+                  : account.isGuest
+                  ? `Dùng thử: ${account.tokens.toLocaleString()} Token`
                   : `${account.tokens.toLocaleString()} Token`}
               </button>
+              {account.isGuest && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setAuthModalMode('register');
+                    setForceShowAuthModal(true);
+                  }}
+                  title="Đăng ký tài khoản miễn phí nhận ngay 1.000 Token + tự hồi 300 Token mỗi ngày"
+                >
+                  <UserPlus size={13} />
+                  Đăng ký (+1.000)
+                </button>
+              )}
               {isAdminEmail(account.email) && (
                 <button
                   type="button"
@@ -1986,8 +2017,9 @@ export default function App() {
                   await signOutAccount();
                   setAccount(null);
                   setShowAdminModal(false);
+                  setForceShowAuthModal(false);
                 }}
-                title={`Đăng xuất (${account.email})`}
+                title={account.isGuest ? 'Đăng nhập / Đổi tài khoản' : `Đăng xuất (${account.email})`}
               >
                 <LogOut size={13} />
               </button>
@@ -3096,19 +3128,34 @@ export default function App() {
         />
       )}
 
-      {/* Mandatory Auth Gate (Email + Google + Facebook OAuth) */}
-      {authReady && !account && (
-        <AuthGateModal onAuthenticated={(acc) => setAccount(acc)} />
+      {/* Mandatory Auth Gate (Email + Google + Facebook OAuth + 300-token Quick Guest Trial) */}
+      {authReady && (!account || forceShowAuthModal) && (
+        <AuthGateModal
+          initialMode={authModalMode}
+          allowClose={Boolean(account)}
+          onClose={() => setForceShowAuthModal(false)}
+          onAuthenticated={(acc) => {
+            setAccount(acc);
+            setForceShowAuthModal(false);
+          }}
+        />
       )}
 
-      {/* Out-of-Tokens / Pricing Schedule / Zalo Support & Extension Modal */}
+      {/* Out-of-Tokens / Guest Trial Register Prompt / Zalo Support & Extension Modal */}
       {tokenModalState.open && account && (
         <TokenLimitModal
           account={account}
           shortage={tokenModalState.shortage}
+          onRequestRegister={() => {
+            setAuthModalMode('register');
+            setForceShowAuthModal(true);
+          }}
           onClose={() => setTokenModalState({ open: false, shortage: null })}
         />
       )}
+
+      {/* In-App Visual Quick User Guide Modal */}
+      {showGuideModal && <UserGuideModal onClose={() => setShowGuideModal(false)} />}
 
       {/* Admin Dashboard (Strictly gated to holi1512@gmail.com & linhvidai14@gmail.com) */}
       {showAdminModal && account && isAdminEmail(account.email) && (

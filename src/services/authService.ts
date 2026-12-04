@@ -28,7 +28,8 @@ export interface UserAccount {
   displayName: string;
   avatarUrl: string;
   authProvider: string;
-  role: 'user' | 'admin';
+  role: 'user' | 'admin' | 'guest';
+  isGuest?: boolean;
   tokens: number;
   totalTokensSpent: number;
   totalActions: number;
@@ -75,6 +76,8 @@ export interface AdminUserUpdateParams {
 const LS_RUNTIME_SB_KEY = 'vf_runtime_supabase_cfg_v1';
 const LS_SANDBOX_DB_KEY = 'vf_local_auth_db_v1';
 const LS_SANDBOX_SESSION_KEY = 'vf_local_auth_session_v1';
+const LS_GUEST_TRIAL_KEY = 'vf_guest_trial_account_v1';
+const GUEST_INITIAL_TOKENS = 300;
 
 interface LocalSandboxDb {
   users: (UserAccount & { passwordHash: string })[];
@@ -313,6 +316,56 @@ function stripHash(u: UserAccount & { passwordHash?: string }): UserAccount {
   return rest;
 }
 
+function loadGuestAccount(): UserAccount | null {
+  try {
+    const raw = localStorage.getItem(LS_GUEST_TRIAL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserAccount;
+    if (parsed && parsed.isGuest) return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveGuestAccount(guest: UserAccount): void {
+  localStorage.setItem(LS_GUEST_TRIAL_KEY, JSON.stringify(guest));
+}
+
+/** Start or resume a one-time 300-token Guest Trial (NO daily refill!) */
+export function startGuestTrial(): UserAccount {
+  const existing = loadGuestAccount();
+  if (existing) {
+    existing.lastActiveAt = new Date().toISOString();
+    saveGuestAccount(existing);
+    localStorage.setItem(LS_SANDBOX_SESSION_KEY, '__guest__');
+    return existing;
+  }
+  const nowIso = new Date().toISOString();
+  const guest: UserAccount = {
+    id: 'guest-trial',
+    email: 'Khách dùng thử',
+    displayName: 'Khách dùng thử',
+    avatarUrl: '',
+    authProvider: 'guest',
+    role: 'guest',
+    isGuest: true,
+    tokens: GUEST_INITIAL_TOKENS,
+    totalTokensSpent: 0,
+    totalActions: 0,
+    lastRefillDay: getVietnamDateString(),
+    planTier: 'free',
+    planExpiresAt: null,
+    isBanned: false,
+    adminNote: '',
+    createdAt: nowIso,
+    lastActiveAt: nowIso,
+  };
+  saveGuestAccount(guest);
+  localStorage.setItem(LS_SANDBOX_SESSION_KEY, '__guest__');
+  return guest;
+}
+
 // ============================================================================
 // PUBLIC AUTH & TOKEN API
 // ============================================================================
@@ -321,18 +374,27 @@ export async function getCurrentAccount(): Promise<UserAccount | null> {
   const sb = getSupabase();
   if (sb) {
     const { data: sessionRes } = await sb.auth.getSession();
-    if (!sessionRes?.session) return null;
-    const { data, error } = await sb.rpc('vf_get_my_account');
-    if (error) {
-      console.error('vf_get_my_account error:', error);
-      throw new Error(error.message);
+    if (sessionRes?.session) {
+      const { data, error } = await sb.rpc('vf_get_my_account');
+      if (error) {
+        console.error('vf_get_my_account error:', error);
+        throw new Error(error.message);
+      }
+      return mapSupabaseRow(data);
     }
-    return mapSupabaseRow(data);
+    // Check if user chose 300-token Guest Trial before signing up
+    if (localStorage.getItem(LS_SANDBOX_SESSION_KEY) === '__guest__') {
+      return loadGuestAccount();
+    }
+    return null;
   }
 
   // Local Sandbox mode
   const sid = localStorage.getItem(LS_SANDBOX_SESSION_KEY);
   if (!sid) return null;
+  if (sid === '__guest__') {
+    return loadGuestAccount();
+  }
   const db = loadSandboxDb();
   const found = db.users.find((u) => u.id === sid);
   if (!found) {
@@ -445,7 +507,7 @@ export async function signInWithEmail(emailRaw: string, password: string): Promi
     throw new Error('Không tìm thấy tài khoản với email này — hãy bấm "Đăng ký tài khoản mới".');
   }
   if (found.passwordHash !== simpleHash(password)) {
-    throw new Error('Mật khẩu chưa chính xác. (Trong chế độ Test Local, mật khẩu mặc định của 2 Admin là admin123456 hoặc bạn có thể dùng nút Đăng nhập Google test).');
+    throw new Error('Email hoặc mật khẩu chưa chính xác. Vui lòng kiểm tra lại.');
   }
   if (found.isBanned) {
     throw new Error('Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Admin qua nhóm Zalo hỗ trợ.');
@@ -478,14 +540,19 @@ export async function signInWithSocial(
     return null; // Browser will redirect to Google / Facebook
   }
 
-  // Local Sandbox simulation
-  const email = (sandboxEmailOverride || '').trim().toLowerCase();
-  if (!email || !email.includes('@')) {
+  // Without Supabase configured yet, guide user cleanly to Email/Password or Guest Trial
+  if (!sandboxEmailOverride) {
     throw new Error(
-      `Đang ở Chế độ Test Local (chưa dán key Supabase). Hãy nhập email ${
-        provider === 'google' ? 'Google' : 'Facebook'
-      } muốn test (VD: holi1512@gmail.com hoặc user@gmail.com) để trải nghiệm luồng đăng nhập nhanh!`
+      `Đăng nhập nhanh ${provider === 'google' ? 'Google' : 'Facebook'} đang được kích hoạt. Vui lòng dùng "Đăng ký bằng Email" (+1.000 Token) hoặc bấm "Dùng thử nhanh (300 Token)" ngay bên dưới!`
     );
+  }
+  const email = sandboxEmailOverride.trim().toLowerCase();
+  if (!email.includes('@')) {
+    throw new Error('Vui lòng nhập địa chỉ email hợp lệ.');
+  }
+  // Never allow unauthenticated social spoof of Admin emails when Supabase OAuth is not connected!
+  if (isAdminEmail(email)) {
+    throw new Error('Vui lòng đăng nhập bằng Email & Mật khẩu của bạn (hoặc bật Supabase Google OAuth).');
   }
   const db = loadSandboxDb();
   let found = db.users.find((u) => u.email.toLowerCase() === email);
@@ -544,6 +611,29 @@ export async function consumeActionTokens(
 ): Promise<ConsumeResult> {
   const spec = TOKEN_ACTIONS[actionCode];
   const cost = Math.max(0, costOverride ?? spec.cost);
+
+  // Guest Trial (300 tokens one-time, NO daily refill!)
+  if (localStorage.getItem(LS_SANDBOX_SESSION_KEY) === '__guest__') {
+    const guest = loadGuestAccount();
+    if (!guest) {
+      return { ok: false, reason: 'NOT_AUTHENTICATED', balance: 0, required: cost, actionLabel: spec.labelVi };
+    }
+    if (guest.tokens < cost) {
+      return {
+        ok: false,
+        reason: 'INSUFFICIENT_TOKENS',
+        balance: guest.tokens,
+        required: cost,
+        actionLabel: spec.labelVi,
+      };
+    }
+    guest.tokens -= cost;
+    guest.totalTokensSpent += cost;
+    guest.totalActions += 1;
+    guest.lastActiveAt = new Date().toISOString();
+    saveGuestAccount(guest);
+    return { ok: true, unlimited: false, balance: guest.tokens, cost, actionLabel: spec.labelVi };
+  }
 
   const sb = getSupabase();
   if (sb) {

@@ -63,12 +63,13 @@
 
 ---
 
-### 6. Cơ chế Bảo mật Đăng nhập, Token theo lượt & Bảng Quản Trị Admin
-- Đăng nhập / Đăng ký nhanh bằng **Google, Facebook** hoặc **Email / Mật khẩu** (hỗ trợ kết nối **Supabase Open-Source + PostgreSQL RLS** chống sửa token qua F12).
-- Tài khoản mới nhận **`1.000 Token`** trải nghiệm miễn phí, tự động hồi **`300 Token/ngày`** (không cộng dồn, theo giờ Việt Nam `UTC+7`). Khi hết token, hệ thống hiển thị bảng giá chi tiết và link liên hệ **nhóm Zalo hỗ trợ & gia hạn**.
-- **Bảng Quản Trị Admin** (không giới hạn Token `∞`): xem toàn bộ tài khoản người dùng, lọc/tìm kiếm, cộng Token, **gia hạn gói Pro `+30 ngày` / `Gói ∞`**, lưu ghi chú Zalo, khóa/mở khóa tài khoản và theo dõi nhật ký sử dụng.
+### 6. Trải nghiệm Dùng thử nhanh (300 Token), Đăng ký (+1.000 Token) & Hướng dẫn trong app
+- **Dùng thử nhanh ngay (`300 Token`, không cần đăng ký):** Người mới có thể bấm vào trải nghiệm ngay mọi tính năng; khi hết 300 token hệ thống tự mời đăng ký tài khoản.
+- **Đăng ký / Đăng nhập nhanh bằng Google, Facebook hoặc Email:** Tài khoản mới nhận ngay **`1.000 Token`** miễn phí, tự động hồi **`300 Token/ngày`** (không cộng dồn, theo giờ Việt Nam `UTC+7`).
+- Tích hợp sẵn nút **`Hướng dẫn`** trực tiếp trên thanh công cụ phần mềm (tóm tắt 5 quy trình + phím tắt) và nút liên hệ **nhóm Zalo hỗ trợ & gia hạn Token**.
+- Hỗ trợ kết nối bảo mật máy chủ **Supabase Open-Source (PostgreSQL RLS)** và **Bảng Quản Trị Admin** tự động nhận diện tài khoản quản trị viên.
 
-![Bảng Quản Trị Admin quản lý người dùng, gia hạn Pro và cấp Token trên VectorForge](docs/images/06-admin-auth-tokens.png)
+![Màn hình Đăng nhập VectorForge Studio với nút Dùng thử nhanh 300 Token, Google, Facebook và Zalo hỗ trợ](docs/images/06-admin-auth-tokens.png)
 
 ---
 
